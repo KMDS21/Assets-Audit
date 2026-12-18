@@ -5,6 +5,7 @@
  * All writes happen inside a platform-scoped transaction because tenant tables
  * have RLS forced.
  */
+import "dotenv/config";
 import {
   ALL_FEATURES,
   ALL_PERMISSIONS,
