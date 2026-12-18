@@ -196,11 +196,11 @@ export async function generateAssetNumber(
   }
   const resolved = resolveNumbering({ company, category, type, location, date: input.date });
   const rows = await tx.$queryRaw<{ last_value: number }[]>`
-    INSERT INTO number_series (company_id, series_key, last_value)
+    INSERT INTO "number_series" ("companyId", "seriesKey", "lastValue")
     VALUES (${company.id}::uuid, ${resolved.seriesKey}, 1)
-    ON CONFLICT (company_id, series_key)
-    DO UPDATE SET last_value = number_series.last_value + 1
-    RETURNING last_value
+    ON CONFLICT ("companyId", "seriesKey")
+    DO UPDATE SET "lastValue" = "number_series"."lastValue" + 1
+    RETURNING "lastValue" AS last_value
   `;
   const value = Number(rows[0]?.last_value ?? 0);
   if (!value) throw badRequest("Could not allocate an asset number.", "NUMBERING_FAILED");
@@ -231,10 +231,10 @@ export async function bumpSeriesFromLegacyNumber(
   const matched = matchPatternNumber(pattern, ctx, assetNumber);
   if (!matched.fits || matched.suffix === null || matched.suffix < 1) return;
   await tx.$executeRaw`
-    INSERT INTO number_series (company_id, series_key, last_value)
+    INSERT INTO "number_series" ("companyId", "seriesKey", "lastValue")
     VALUES (${company.id}::uuid, ${series.seriesKey}, ${matched.suffix})
-    ON CONFLICT (company_id, series_key)
-    DO UPDATE SET last_value = GREATEST(number_series.last_value, EXCLUDED.last_value)
+    ON CONFLICT ("companyId", "seriesKey")
+    DO UPDATE SET "lastValue" = GREATEST("number_series"."lastValue", EXCLUDED."lastValue")
   `;
 }
 

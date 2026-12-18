@@ -192,25 +192,26 @@ export function authRouter(): Router {
         throw unauthorized("Session has expired. Please sign in again.", "REFRESH_TOKEN_MISSING");
       }
       const tokenHash = sha256(token);
-      let newToken = "";
-      let userId = "";
       try {
+        // Reuse detection must commit the family revocation before the error is
+        // returned; throwing inside the transaction would roll the revocation back.
         const result = await withSystemDb(async (tx) => {
           const existing = await tx.refreshToken.findUnique({
             where: { tokenHash },
             include: { user: { include: { company: true } } },
           });
-          if (!existing) throw unauthorized("Session is no longer valid. Please sign in again.", "REFRESH_TOKEN_INVALID");
+          if (!existing) {
+            throw unauthorized("Session is no longer valid. Please sign in again.", "REFRESH_TOKEN_INVALID");
+          }
 
           if (existing.revokedAt || existing.expiresAt.getTime() <= Date.now()) {
-            // Reuse of a rotated/revoked token revokes the whole family.
             if (existing.revokedAt) {
               await tx.refreshToken.updateMany({
                 where: { familyId: existing.familyId, revokedAt: null },
                 data: { revokedAt: new Date() },
               });
             }
-            throw unauthorized("Session has expired. Please sign in again.", "REFRESH_TOKEN_REUSED");
+            return { reused: true as const };
           }
           await assertAccountUsable(existing.user, existing.user.company);
 
@@ -226,7 +227,7 @@ export function authRouter(): Router {
               where: { familyId: existing.familyId, revokedAt: null },
               data: { revokedAt: new Date() },
             });
-            throw unauthorized("Session is no longer valid. Please sign in again.", "REFRESH_TOKEN_REUSED");
+            return { reused: true as const };
           }
           await tx.refreshToken.create({
             data: {
@@ -239,12 +240,19 @@ export function authRouter(): Router {
               userAgent: req.header("user-agent")?.slice(0, 300) || null,
             },
           });
-          return { raw, userId: existing.userId, mustChange: existing.user.mustChangePassword };
+          return {
+            reused: false as const,
+            raw,
+            userId: existing.userId,
+            mustChange: existing.user.mustChangePassword,
+          };
         });
-        newToken = result.raw;
-        userId = result.userId;
-        setRefreshCookie(res, newToken, config);
-        res.json(accessResponse(userId, config, { must_change_password: result.mustChange }));
+        if (result.reused) {
+          clearRefreshCookie(res, config);
+          throw unauthorized("Session has expired. Please sign in again.", "REFRESH_TOKEN_REUSED");
+        }
+        setRefreshCookie(res, result.raw, config);
+        res.json(accessResponse(result.userId, config, { must_change_password: result.mustChange }));
       } catch (err) {
         clearRefreshCookie(res, config);
         throw err;
