@@ -1,0 +1,731 @@
+/* API integration tests against a real PostgreSQL test database.
+ *
+ * Requires a migrated, seeded database (NODE_ENV=test, DATABASE_URL set).
+ * The suites cover auth/refresh rotation, tenant isolation, auditor read-only
+ * scope, numbering (including 20 parallel creates), holders, warranty/condition,
+ * labels/QR, import/export, reports/audit, platform endpoints and row-level security.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import request from "supertest";
+import type { Express } from "express";
+import { createApp } from "../backend/src/app.ts";
+import { clearLoginThrottle } from "../backend/src/modules/auth.ts";
+import { disconnectPrisma, getPrisma } from "../backend/src/lib/prisma.ts";
+import { auth, binaryParser, dateOnly, expectErrorFormat, login, uniqueSuffix, type Session } from "./helpers.ts";
+
+type Json = Record<string, any>;
+
+test("Asset platform API", { timeout: 180_000 }, async (t) => {
+  const app: Express = createApp();
+  const suffix = uniqueSuffix();
+  const superUsername = process.env.SEED_SUPER_ADMIN_USERNAME || "superadmin";
+  const superPassword = process.env.SEED_SUPER_ADMIN_PASSWORD || "";
+  clearLoginThrottle();
+
+  assert.ok(superPassword, "SEED_SUPER_ADMIN_PASSWORD must match the seeded super admin for API tests.");
+
+  const state: {
+    super?: Session;
+    manager?: Session;
+    managerA?: Session;
+    auditorA?: Session;
+    managerB?: Session;
+    auditorB?: Session;
+    companyA?: Json;
+    companyB?: Json;
+    companyC?: Json;
+    companyD?: Json;
+    companyP?: Json;
+    locationA?: Json;
+    locationA2?: Json;
+    locationB?: Json;
+    typeA?: Json;
+    typeB?: Json;
+    typeD?: Json;
+    typeP?: Json;
+    assetA?: Json;
+    assetA2?: Json;
+    assetD?: Json;
+    movementA?: Json;
+    managerBPassword?: string;
+  } = {};
+
+  async function addLocation(token: string, companyId: string, code: string, name: string) {
+    const res = await auth(request(app).post(`/api/v1/companies/${companyId}/locations`), token).send({ code, name });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body as Json;
+  }
+
+  async function addCatalogue(token: string, companyId: string, prefix: string, pattern?: string) {
+    const cat = await auth(request(app).post(`/api/v1/companies/${companyId}/categories`), token).send({
+      code: "IT",
+      name: `${prefix} IT equipment`,
+      ...(pattern ? { numberingPattern: pattern } : {}),
+    });
+    assert.equal(cat.status, 201, JSON.stringify(cat.body));
+    const type = await auth(request(app).post(`/api/v1/companies/${companyId}/asset-types`), token).send({
+      categoryId: cat.body.id,
+      code: "LAP",
+      name: `${prefix} Laptop`,
+    });
+    assert.equal(type.status, 201, JSON.stringify(type.body));
+    return { category: cat.body as Json, type: type.body as Json };
+  }
+
+  async function createCompany(token: string, code: string, name: string, extra: Json = {}) {
+    const res = await auth(request(app).post("/api/v1/companies"), token).send({ code, name, ...extra });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body as Json;
+  }
+
+  await t.test("health check reports the database", async () => {
+    const res = await request(app).get("/api/v1/health");
+    assert.equal(res.status, 200);
+    assert.equal(res.body.status, "ok");
+    assert.equal(res.body.database, "ok");
+  });
+
+  await t.test("auth: wrong password, login, cookie and /me", async () => {
+    const wrong = await request(app)
+      .post("/api/v1/auth/login")
+      .send({ companyCode: "PLATFORM", username: superUsername, password: "definitely-wrong" });
+    assert.equal(wrong.status, 401);
+    expectErrorFormat(wrong.body, "INVALID_CREDENTIALS");
+    assert.equal(typeof wrong.body.request_id, "string");
+
+    state.super = await login(app, "PLATFORM", superUsername, superPassword);
+    assert.ok(state.super.token);
+    assert.ok(state.super.cookie);
+
+    const me = await auth(request(app).get("/api/v1/me"), state.super.token);
+    assert.equal(me.status, 200);
+    assert.equal(me.body.role_key, "SUPER_ADMIN");
+    assert.equal(me.body.is_platform, true);
+    assert.ok(Array.isArray(me.body.permissions));
+    assert.ok(me.body.permissions.includes("providers_manage"));
+
+    const check = await request(app)
+      .post("/api/v1/me/check")
+      .set("Authorization", `Bearer ${state.super.token}`);
+    assert.equal(check.status, 200);
+    assert.equal(check.body.valid, true);
+  });
+
+  await t.test("provider manager, companies and unassigned-company isolation", async () => {
+    const username = `pm${suffix.toLowerCase()}`;
+    const created = await auth(request(app).post("/api/v1/provider/managers"), state.super!.token).send({
+      name: "Provider Manager Test",
+      username,
+      email: `${username}@example.test`,
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.ok(created.body.temp_password);
+    state.manager = await login(app, "PLATFORM", username, created.body.temp_password);
+
+    const codeA = `A${suffix}`;
+    const codeB = `B${suffix}`;
+    const codeC = `C${suffix}`;
+    const codeD = `D${suffix}`;
+    const codeP = `P${suffix}`;
+
+    state.companyA = await createCompany(state.manager!.token, codeA, "Alpha Trading", {
+      maxAssets: 60,
+      maxUsers: 20,
+      maxLocations: 5,
+      providerContact: "AssetFlow · assets@example.test",
+    });
+    state.companyB = await createCompany(state.manager!.token, codeB, "Beta Foods", { maxAssets: 60 });
+    state.companyC = await createCompany(state.super!.token, codeC, "Gamma Unassigned", { maxAssets: 10 });
+    state.companyD = await createCompany(state.manager!.token, codeD, "Delta Limit", { maxAssets: 1 });
+    state.companyP = await createCompany(state.manager!.token, codeP, "Parallel Numbering", { maxAssets: 100 });
+
+    assert.equal(state.companyA.code, codeA);
+    assert.equal(state.companyA.status, "ACTIVE");
+
+    const mine = await auth(request(app).get("/api/v1/companies"), state.manager!.token);
+    assert.equal(mine.status, 200);
+    const codes = (mine.body.items as Json[]).map((c) => c.code);
+    assert.ok(codes.includes(codeA));
+    assert.ok(codes.includes(codeB));
+    assert.ok(!codes.includes(codeC), "unassigned company must not appear for the provider manager");
+
+    const blocked = await auth(request(app).get(`/api/v1/companies/${state.companyC.id}/assets`), state.manager!.token);
+    assert.equal(blocked.status, 404);
+    expectErrorFormat(blocked.body);
+  });
+
+  await t.test("company setup: locations, categories and asset types", async () => {
+    const token = state.manager!.token;
+    state.locationA = await addLocation(token, state.companyA!.id, "HQ", "Head Office");
+    state.locationA2 = await addLocation(token, state.companyA!.id, "BR1", "Branch Office");
+    state.locationB = await addLocation(token, state.companyB!.id, "HQ", "Head Office");
+    await addLocation(token, state.companyD!.id, "HQ", "Head Office");
+    await addLocation(token, state.companyP!.id, "HQ", "Head Office");
+
+    state.typeA = (await addCatalogue(token, state.companyA!.id, "Alpha")).type;
+    state.typeB = (await addCatalogue(token, state.companyB!.id, "Beta")).type;
+    state.typeD = (await addCatalogue(token, state.companyD!.id, "Delta")).type;
+    state.typeP = (await addCatalogue(token, state.companyP!.id, "Parallel")).type;
+
+    const preview = await auth(
+      request(app).post(`/api/v1/companies/${state.companyA!.id}/settings/numbering/preview`),
+      token,
+    ).send({ typeId: state.typeA.id, locationId: state.locationA.id, count: 3 });
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    assert.deepEqual(preview.body.preview, [
+      `${state.companyA!.code}/IT/LAP001`,
+      `${state.companyA!.code}/IT/LAP002`,
+      `${state.companyA!.code}/IT/LAP003`,
+    ]);
+
+    const invalid = await auth(
+      request(app).patch(`/api/v1/companies/${state.companyA!.id}/settings`),
+      token,
+    ).send({ assetNumberPattern: "{COMPANY}/{CAT}" });
+    assert.equal(invalid.status, 400);
+    expectErrorFormat(invalid.body, "INVALID_NUMBER_PATTERN");
+  });
+
+  await t.test("accounts and roles: company manager creates auditors only", async () => {
+    const token = state.manager!.token;
+    const usernameA = `cma${suffix.toLowerCase()}`;
+    const managerA = await auth(request(app).post(`/api/v1/companies/${state.companyA!.id}/users`), token).send({
+      name: "Company Manager Alpha",
+      username: usernameA,
+      roleKey: "COMPANY_MANAGER",
+    });
+    assert.equal(managerA.status, 201, JSON.stringify(managerA.body));
+    assert.ok(managerA.body.temp_password);
+    state.managerA = await login(app, state.companyA!.code, usernameA, managerA.body.temp_password);
+
+    const forbiddenManager = await auth(
+      request(app).post(`/api/v1/companies/${state.companyA!.id}/users`),
+      state.managerA!.token,
+    ).send({ name: "Another Manager", username: `cmb${suffix.toLowerCase()}`, roleKey: "COMPANY_MANAGER" });
+    assert.equal(forbiddenManager.status, 403);
+    expectErrorFormat(forbiddenManager.body, "ROLE_NOT_ALLOWED");
+
+    const usernameAuditor = `aua${suffix.toLowerCase()}`;
+    const auditor = await auth(
+      request(app).post(`/api/v1/companies/${state.companyA!.id}/users`),
+      state.managerA!.token,
+    ).send({ name: "Auditor Alpha", username: usernameAuditor, roleKey: "COMPANY_AUDITOR" });
+    assert.equal(auditor.status, 201, JSON.stringify(auditor.body));
+    state.auditorA = await login(app, state.companyA!.code, usernameAuditor, auditor.body.temp_password);
+
+    const usernameB = `cmb${suffix.toLowerCase()}`;
+    const managerB = await auth(request(app).post(`/api/v1/companies/${state.companyB!.id}/users`), token).send({
+      name: "Company Manager Beta",
+      username: usernameB,
+      roleKey: "COMPANY_MANAGER",
+    });
+    assert.equal(managerB.status, 201, JSON.stringify(managerB.body));
+    state.managerBPassword = managerB.body.temp_password as string;
+    state.managerB = await login(app, state.companyB!.code, usernameB, state.managerBPassword);
+
+    const usernameAuditorB = `aub${suffix.toLowerCase()}`;
+    const auditorB = await auth(request(app).post(`/api/v1/companies/${state.companyB!.id}/users`), token).send({
+      name: "Auditor Beta",
+      username: usernameAuditorB,
+      roleKey: "COMPANY_AUDITOR",
+    });
+    assert.equal(auditorB.status, 201, JSON.stringify(auditorB.body));
+    state.auditorB = await login(app, state.companyB!.code, usernameAuditorB, auditorB.body.temp_password);
+
+    const me = await auth(request(app).get("/api/v1/me"), state.auditorA!.token);
+    assert.equal(me.status, 200);
+    assert.equal(me.body.role_key, "COMPANY_AUDITOR");
+    assert.equal(me.body.company.id, state.companyA!.id);
+    assert.equal(me.body.home, "assets");
+    assert.deepEqual(
+      [...me.body.permissions].sort(),
+      ["assets_view", "assets_view_all", "audit_view", "export", "movements_view_all", "reports_view"],
+    );
+  });
+
+  await t.test("auditor role edits take effect on the next request", async () => {
+    const roles = await auth(request(app).get(`/api/v1/companies/${state.companyA!.id}/roles`), state.super!.token);
+    assert.equal(roles.status, 200);
+    const auditorRole = (roles.body.items as Json[]).find((r) => r.key === "COMPANY_AUDITOR");
+    assert.ok(auditorRole);
+
+    const reject = await auth(request(app).put(`/api/v1/roles/${auditorRole.id}/permissions`), state.super!.token).send({
+      permissions: ["assets_view", "assets_view_all", "assets_manage"],
+    });
+    assert.equal(reject.status, 400);
+    expectErrorFormat(reject.body, "PERMISSION_NOT_ALLOWED");
+
+    const withoutExport = await auth(
+      request(app).put(`/api/v1/roles/${auditorRole.id}/permissions`),
+      state.super!.token,
+    ).send({ permissions: ["assets_view", "assets_view_all", "movements_view_all", "reports_view", "audit_view"] });
+    assert.equal(withoutExport.status, 200, JSON.stringify(withoutExport.body));
+
+    const exportBlocked = await auth(request(app).get("/api/v1/assets/export.xlsx"), state.auditorA!.token);
+    assert.equal(exportBlocked.status, 403);
+    expectErrorFormat(exportBlocked.body, "FORBIDDEN");
+
+    const restored = await auth(
+      request(app).put(`/api/v1/roles/${auditorRole.id}/permissions`),
+      state.super!.token,
+    ).send({
+      permissions: ["assets_view", "assets_view_all", "movements_view_all", "export", "reports_view", "audit_view"],
+    });
+    assert.equal(restored.status, 200);
+  });
+
+  await t.test("assets: holder, warranty, condition, ledger and assignments", async () => {
+    const token = state.manager!.token;
+    const created = await auth(request(app).post(`/api/v1/companies/${state.companyA!.id}/assets`), token).send({
+      name: "Dell Latitude 5440",
+      typeId: state.typeA!.id,
+      locationId: state.locationA!.id,
+      holderName: "Nimal Perera",
+      holderEmployeeNo: "E-001",
+      holderDepartment: "Finance",
+      brand: "Dell",
+      model: "Latitude 5440",
+      serialNumber: "DL5440-001",
+      purchaseDate: dateOnly(-200),
+      hasWarranty: true,
+      warrantyStart: dateOnly(-200),
+      warrantyEnd: dateOnly(10),
+      condition: "GOOD",
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    state.assetA = created.body as Json;
+    assert.equal(state.assetA.assetNumber, `${state.companyA!.code}/IT/LAP001`);
+    assert.equal(state.assetA.status, "IN_USE");
+    assert.equal(state.assetA.holder.name, "Nimal Perera");
+    assert.equal(state.assetA.warrantyState, "expiring_soon");
+    assert.ok(state.assetA.publicId);
+
+    const second = await auth(request(app).post(`/api/v1/companies/${state.companyA!.id}/assets`), token).send({
+      name: "Monitor",
+      typeId: state.typeA!.id,
+      locationId: state.locationA!.id,
+      condition: "NEW",
+    });
+    assert.equal(second.status, 201, JSON.stringify(second.body));
+    state.assetA2 = second.body as Json;
+    assert.equal(state.assetA2.assetNumber, `${state.companyA!.code}/IT/LAP002`);
+    assert.equal(state.assetA2.status, "IN_STORE");
+
+    const holderB = await auth(request(app).post(`/api/v1/companies/${state.companyB!.id}/holders`), token).send({
+      name: "Foreign Holder",
+    });
+    assert.equal(holderB.status, 201);
+    const foreignHolder = await auth(
+      request(app).put(`/api/v1/assets/${state.assetA.id}/holder`),
+      token,
+    ).send({ holderId: holderB.body.id });
+    assert.equal(foreignHolder.status, 400);
+    expectErrorFormat(foreignHolder.body, "HOLDER_NOT_FOUND");
+
+    const invalidWarranty = await auth(
+      request(app).patch(`/api/v1/assets/${state.assetA.id}/warranty`),
+      token,
+    ).send({ hasWarranty: true, warrantyStart: dateOnly(5), warrantyEnd: dateOnly(1) });
+    assert.equal(invalidWarranty.status, 400);
+    expectErrorFormat(invalidWarranty.body);
+
+    const condition = await auth(
+      request(app).patch(`/api/v1/assets/${state.assetA.id}/condition`),
+      token,
+    ).send({ condition: "FAIR", note: "Scratched lid" });
+    assert.equal(condition.status, 200);
+    assert.equal(condition.body.condition, "FAIR");
+
+    const conditionLogs = await auth(
+      request(app).get(`/api/v1/assets/${state.assetA.id}/condition-logs`),
+      state.auditorA!.token,
+    );
+    assert.equal(conditionLogs.status, 200);
+    assert.ok(conditionLogs.body.items.length >= 1);
+    assert.equal(conditionLogs.body.items[0].newCondition, "FAIR");
+
+    const removed = await auth(request(app).delete(`/api/v1/assets/${state.assetA.id}/holder`), token).send({
+      conditionIn: "FAIR",
+      note: "Returned",
+    });
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.equal(removed.body.holder, null);
+    assert.equal(removed.body.status, "IN_STORE");
+
+    const assignments = await auth(
+      request(app).get(`/api/v1/assets/${state.assetA.id}/assignments`),
+      state.auditorA!.token,
+    );
+    assert.equal(assignments.status, 200);
+    assert.equal(assignments.body.items.length, 1);
+    assert.ok(assignments.body.items[0].releasedAt);
+
+    const reassigned = await auth(request(app).put(`/api/v1/assets/${state.assetA.id}/holder`), token).send({
+      name: "Nimal Perera",
+      employeeNo: "E-001",
+      department: "Finance",
+    });
+    assert.equal(reassigned.status, 200);
+    assert.equal(reassigned.body.status, "IN_USE");
+
+    const moved = await auth(request(app).post(`/api/v1/assets/${state.assetA.id}/transfer`), token).send({
+      locationId: state.locationA2!.id,
+      reason: "Moved to branch",
+    });
+    assert.equal(moved.status, 200);
+    assert.equal(moved.body.locationId, state.locationA2!.id);
+
+    const movements = await auth(
+      request(app).get(`/api/v1/assets/${state.assetA.id}/movements`),
+      state.auditorA!.token,
+    );
+    assert.equal(movements.status, 200);
+    const types = (movements.body.items as Json[]).map((m) => m.type);
+    for (const expected of ["REGISTERED", "ASSIGNED", "UNASSIGNED", "LOCATION_TRANSFER"]) {
+      assert.ok(types.includes(expected), `missing movement ${expected}`);
+    }
+    state.movementA = (movements.body.items as Json[])[0];
+
+    const deleted = await auth(request(app).delete(`/api/v1/assets/${state.assetA2.id}`), token);
+    assert.equal(deleted.status, 204);
+    const gone = await auth(request(app).get(`/api/v1/assets/${state.assetA2.id}`), state.auditorA!.token);
+    assert.equal(gone.status, 404);
+  });
+
+  await t.test("numbering: 20 parallel creates produce consecutive distinct numbers", async () => {
+    const token = state.manager!.token;
+    const locations = await auth(request(app).get(`/api/v1/companies/${state.companyP!.id}/locations`), token);
+    assert.equal(locations.status, 200);
+    const hq = (locations.body.items as Json[]).find((l) => l.code === "HQ");
+    assert.ok(hq);
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        auth(request(app).post(`/api/v1/companies/${state.companyP!.id}/assets`), token).send({
+          name: `Parallel asset ${i + 1}`,
+          typeId: state.typeP!.id,
+          locationId: hq.id,
+        }),
+      ),
+    );
+    for (const res of results) assert.equal(res.status, 201, JSON.stringify(res.body));
+    const numbers = results.map((r) => r.body.assetNumber as string).sort();
+    assert.equal(new Set(numbers).size, 20);
+    assert.deepEqual(
+      numbers,
+      Array.from({ length: 20 }, (_, i) => `${state.companyP!.code}/IT/LAP${String(i + 1).padStart(3, "0")}`),
+    );
+  });
+
+  await t.test("asset limit returns 409", async () => {
+    const token = state.manager!.token;
+    const locations = await auth(request(app).get(`/api/v1/companies/${state.companyD!.id}/locations`), token);
+    assert.equal(locations.status, 200);
+    const first = await auth(request(app).post(`/api/v1/companies/${state.companyD!.id}/assets`), token).send({
+      name: "Only asset",
+      typeId: state.typeD!.id,
+      locationId: locations.body.items[0].id,
+    });
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    state.assetD = first.body as Json;
+
+    const second = await auth(request(app).post(`/api/v1/companies/${state.companyD!.id}/assets`), token).send({
+      name: "Over limit",
+      typeId: state.typeD!.id,
+      locationId: state.assetD.locationId,
+    });
+    assert.equal(second.status, 409);
+    expectErrorFormat(second.body, "ASSET_LIMIT");
+  });
+
+  await t.test("tenant isolation and auditor read-only guard", async () => {
+    const cases: Array<[string, request.Test, number]> = [
+      ["manager A -> company B assets", auth(request(app).get(`/api/v1/companies/${state.companyB!.id}/assets`), state.managerA!.token), 404],
+      ["auditor A -> company B assets", auth(request(app).get(`/api/v1/companies/${state.companyB!.id}/assets`), state.auditorA!.token), 404],
+      ["auditor B -> company A asset", auth(request(app).get(`/api/v1/assets/${state.assetA!.id}`), state.auditorB!.token), 404],
+      ["auditor A -> own asset", auth(request(app).get(`/api/v1/assets/${state.assetA!.id}`), state.auditorA!.token), 200],
+      ["provider manager -> unassigned company", auth(request(app).get(`/api/v1/companies/${state.companyC!.id}/assets`), state.manager!.token), 404],
+      [
+        "auditor write (create asset)",
+        auth(request(app).post(`/api/v1/companies/${state.companyA!.id}/assets`), state.auditorA!.token).send({
+          name: "Nope",
+          typeId: state.typeA!.id,
+          locationId: state.locationA!.id,
+        }),
+        403,
+      ],
+      [
+        "auditor write (delete holder)",
+        auth(request(app).delete(`/api/v1/assets/${state.assetA!.id}/holder`), state.auditorA!.token).send({}),
+        403,
+      ],
+      [
+        "company manager cannot create assets",
+        auth(request(app).post(`/api/v1/companies/${state.companyA!.id}/assets`), state.managerA!.token).send({
+          name: "Nope",
+          typeId: state.typeA!.id,
+          locationId: state.locationA!.id,
+        }),
+        403,
+      ],
+    ];
+    for (const [label, req, status] of cases) {
+      const res = await req;
+      assert.equal(res.status, status, `${label}: ${JSON.stringify(res.body)}`);
+      if (status >= 400) expectErrorFormat(res.body);
+    }
+  });
+
+  await t.test("movement ledger and PDF pass", async () => {
+    const ledger = await auth(
+      request(app).get(`/api/v1/companies/${state.companyA!.id}/movements`),
+      state.auditorA!.token,
+    );
+    assert.equal(ledger.status, 200);
+    assert.ok(ledger.body.items.length >= 3);
+    for (const item of ledger.body.items as Json[]) assert.equal(item.companyId, state.companyA!.id);
+
+    const detail = await auth(request(app).get(`/api/v1/movements/${state.movementA!.id}`), state.auditorA!.token);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.id, state.movementA!.id);
+
+    const pdf = await auth(request(app).get(`/api/v1/movements/${state.movementA!.id}/pass`), state.auditorA!.token)
+      .buffer(true)
+      .parse(binaryParser);
+    assert.equal(pdf.status, 200);
+    assert.match(String(pdf.headers["content-type"]), /application\/pdf/);
+    assert.ok(Buffer.isBuffer(pdf.body) && pdf.body.length > 100);
+
+    const crossCompany = await auth(
+      request(app).get(`/api/v1/companies/${state.companyA!.id}/movements`),
+      state.managerB!.token,
+    );
+    assert.equal(crossCompany.status, 404);
+
+    const crossDetail = await auth(request(app).get(`/api/v1/movements/${state.movementA!.id}`), state.auditorB!.token);
+    assert.equal(crossDetail.status, 404);
+  });
+
+  await t.test("reports, activity log and report exports", async () => {
+    const summary = await auth(request(app).get("/api/v1/reports/summary"), state.auditorA!.token);
+    assert.equal(summary.status, 200, JSON.stringify(summary.body));
+    assert.equal(summary.body.company.id, state.companyA!.id);
+    assert.ok(summary.body.totals.assets >= 1);
+    assert.ok(summary.body.byStatus);
+    assert.ok(Array.isArray(summary.body.recentMovements));
+
+    const warranty = await auth(request(app).get("/api/v1/reports/warranty?state=expiring_soon"), state.auditorA!.token);
+    assert.equal(warranty.status, 200);
+    assert.ok(Array.isArray(warranty.body.items));
+    assert.ok(warranty.body.summary.counts.expiring_soon >= 1);
+
+    const crossReport = await auth(
+      request(app).get(`/api/v1/reports/summary?companyId=${state.companyB!.id}`),
+      state.auditorA!.token,
+    );
+    assert.equal(crossReport.status, 404);
+
+    const summaryXlsx = await auth(request(app).get("/api/v1/reports/summary.xlsx"), state.auditorA!.token)
+      .buffer(true)
+      .parse(binaryParser);
+    assert.equal(summaryXlsx.status, 200);
+    assert.match(String(summaryXlsx.headers["content-type"]), /spreadsheetml/);
+    assert.ok(Buffer.isBuffer(summaryXlsx.body) && summaryXlsx.body.length > 500);
+
+    const warrantyXlsx = await auth(request(app).get("/api/v1/reports/warranty.xlsx"), state.auditorA!.token)
+      .buffer(true)
+      .parse(binaryParser);
+    assert.equal(warrantyXlsx.status, 200);
+    assert.match(String(warrantyXlsx.headers["content-type"]), /spreadsheetml/);
+
+    const audit = await auth(request(app).get("/api/v1/audit"), state.auditorA!.token);
+    assert.equal(audit.status, 200);
+    assert.ok(audit.body.items.length > 0);
+    for (const item of audit.body.items as Json[]) assert.equal(item.companyId, state.companyA!.id);
+
+    const crossAudit = await auth(
+      request(app).get(`/api/v1/audit?companyId=${state.companyB!.id}`),
+      state.auditorA!.token,
+    );
+    assert.equal(crossAudit.status, 404);
+  });
+
+  await t.test("QR: found page off/on, in scope and out of scope", async () => {
+    const publicId = state.assetA!.publicId as string;
+
+    const anonymous = await request(app).get(`/api/v1/qr/${publicId}`);
+    assert.equal(anonymous.status, 401);
+    expectErrorFormat(anonymous.body, "SIGN_IN_REQUIRED");
+
+    const enabled = await auth(
+      request(app).patch(`/api/v1/companies/${state.companyA!.id}/settings`),
+      state.manager!.token,
+    ).send({ foundPageEnabled: true });
+    assert.equal(enabled.status, 200);
+    assert.equal(enabled.body.foundPageEnabled, true);
+
+    const found = await request(app).get(`/api/v1/qr/${publicId}`);
+    assert.equal(found.status, 200);
+    assert.equal(found.body.status, "found");
+    assert.equal(found.body.company.name, state.companyA!.name);
+
+    const foundPage = await request(app).get(`/api/v1/public/found/${publicId}`);
+    assert.equal(foundPage.status, 200);
+    assert.equal(foundPage.body.foundPage, true);
+
+    const inScope = await auth(request(app).get(`/api/v1/qr/${publicId}`), state.auditorA!.token);
+    assert.equal(inScope.status, 200);
+    assert.equal(inScope.body.status, "asset");
+    assert.equal(inScope.body.assetId, state.assetA!.id);
+    assert.equal(inScope.body.companyId, state.companyA!.id);
+
+    const outOfScope = await auth(request(app).get(`/api/v1/qr/${publicId}`), state.auditorB!.token);
+    assert.equal(outOfScope.status, 404);
+
+    const unknown = await request(app).get("/api/v1/qr/does-not-exist");
+    assert.equal(unknown.status, 404);
+  });
+
+  await t.test("import preview/commit and register exports", async () => {
+    const token = state.manager!.token;
+    const template = await auth(request(app).get("/api/v1/assets/import/template.csv"), token);
+    assert.equal(template.status, 200);
+    assert.match(String(template.headers["content-type"]), /text\/csv/);
+    assert.match(String(template.text), /categoryCode/);
+
+    const templateBlocked = await auth(
+      request(app).get("/api/v1/assets/import/template.csv"),
+      state.managerA!.token,
+    );
+    assert.equal(templateBlocked.status, 403);
+
+    const csv = [
+      "name,categoryCode,typeCode,locationCode,hasWarranty,condition",
+      "Imported One,IT,LAP,HQ,no,GOOD",
+      "Imported Two,IT,LAP,HQ,no,FAIR",
+      "Bad Row,XX,LAP,HQ,no,GOOD",
+    ].join("\r\n");
+
+    const preview = await auth(request(app).post("/api/v1/assets/import/preview"), token)
+      .field("companyId", state.companyA!.id)
+      .field("csv", csv);
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    assert.equal(preview.body.summary.total, 3);
+    assert.equal(preview.body.summary.valid, 2);
+    assert.equal(preview.body.summary.invalid, 1);
+
+    const companyManagerPreview = await auth(
+      request(app).post("/api/v1/assets/import/preview"),
+      state.managerA!.token,
+    )
+      .field("companyId", state.companyA!.id)
+      .field("csv", csv);
+    assert.equal(companyManagerPreview.status, 403);
+
+    const rejected = await auth(request(app).post("/api/v1/assets/import"), token)
+      .field("companyId", state.companyA!.id)
+      .field("csv", csv);
+    assert.equal(rejected.status, 400);
+    expectErrorFormat(rejected.body, "IMPORT_INVALID_ROWS");
+
+    const committed = await auth(
+      request(app).post("/api/v1/assets/import?skipInvalid=true"),
+      token,
+    )
+      .field("companyId", state.companyA!.id)
+      .field("csv", csv);
+    assert.equal(committed.status, 201, JSON.stringify(committed.body));
+    assert.equal(committed.body.imported, 2);
+    assert.equal(committed.body.skipped, 1);
+
+    const xlsx = await auth(request(app).get("/api/v1/assets/export.xlsx"), state.auditorA!.token)
+      .buffer(true)
+      .parse(binaryParser);
+    assert.equal(xlsx.status, 200);
+    assert.match(String(xlsx.headers["content-type"]), /spreadsheetml/);
+    assert.ok(Buffer.isBuffer(xlsx.body) && xlsx.body.length > 500);
+
+    const csvExport = await auth(request(app).get("/api/v1/assets/export.csv"), state.auditorA!.token);
+    assert.equal(csvExport.status, 200);
+    assert.match(String(csvExport.headers["content-type"]), /text\/csv/);
+    assert.match(String(csvExport.text), /Asset number/);
+
+    const missingCompany = await auth(request(app).get("/api/v1/assets/export.xlsx"), token);
+    assert.equal(missingCompany.status, 400);
+    expectErrorFormat(missingCompany.body, "VALIDATION_ERROR");
+  });
+
+  await t.test("platform overview and company report", async () => {
+    const overview = await auth(request(app).get("/api/v1/platform/overview"), state.super!.token);
+    assert.equal(overview.status, 200);
+    assert.ok(overview.body.totals.companies >= 5);
+    assert.ok((overview.body.companies as Json[]).some((c) => c.id === state.companyA!.id));
+
+    const denied = await auth(request(app).get("/api/v1/platform/overview"), state.manager!.token);
+    assert.equal(denied.status, 403);
+    expectErrorFormat(denied.body, "SUPER_ADMIN_ONLY");
+
+    const report = await auth(
+      request(app).get(`/api/v1/platform/companies/${state.companyA!.id}/report`),
+      state.super!.token,
+    );
+    assert.equal(report.status, 200);
+    assert.equal(report.body.company.id, state.companyA!.id);
+    assert.ok(report.body.summary.totals.assets >= 1);
+    assert.ok(Array.isArray(report.body.recentActivity));
+  });
+
+  await t.test("refresh rotation and reuse detection", async () => {
+    const fresh = await login(app, state.companyB!.code, `cmb${suffix.toLowerCase()}`, state.managerBPassword!);
+    const cookie = fresh.cookie;
+    assert.ok(cookie);
+    const rotated = await request(app).post("/api/v1/auth/refresh").set("Cookie", cookie);
+    assert.equal(rotated.status, 200, JSON.stringify(rotated.body));
+    assert.ok(rotated.body.access_token);
+    const newCookie = (rotated.headers["set-cookie"] as unknown as string[] | undefined)?.[0]?.split(";")[0] ?? null;
+    assert.ok(newCookie && newCookie !== cookie);
+
+    const reuse = await request(app).post("/api/v1/auth/refresh").set("Cookie", cookie!);
+    assert.equal(reuse.status, 401);
+    expectErrorFormat(reuse.body, "REFRESH_TOKEN_REUSED");
+
+    const afterReuse = await request(app).post("/api/v1/auth/refresh").set("Cookie", newCookie!);
+    assert.equal(afterReuse.status, 401);
+
+    const logout = await request(app).post("/api/v1/auth/logout").set("Cookie", newCookie!);
+    assert.equal(logout.status, 204);
+  });
+
+  await t.test("suspended company cannot sign in", async () => {
+    const suspend = await auth(request(app).post(`/api/v1/companies/${state.companyB!.id}/status`), state.super!.token).send({
+      status: "SUSPENDED",
+      reason: "Test suspension",
+    });
+    assert.equal(suspend.status, 200);
+    assert.equal(suspend.body.status, "SUSPENDED");
+
+    const denied = await request(app).post("/api/v1/auth/login").send({
+      companyCode: state.companyB!.code,
+      username: `cmb${suffix.toLowerCase()}`,
+      password: "irrelevant",
+    });
+    assert.equal(denied.status, 403);
+    expectErrorFormat(denied.body, "COMPANY_SUSPENDED");
+
+    const restore = await auth(request(app).post(`/api/v1/companies/${state.companyB!.id}/status`), state.super!.token).send({
+      status: "ACTIVE",
+    });
+    assert.equal(restore.status, 200);
+  });
+
+  await t.test("row-level security: a query without company context returns no rows", async () => {
+    const prisma = getPrisma();
+    assert.equal(await prisma.company.count(), 0);
+    assert.equal(await prisma.asset.count(), 0);
+    assert.equal(await prisma.auditLog.count(), 0);
+  });
+
+  await t.test("cleanup connections", async () => {
+    await disconnectPrisma();
+  });
+});
