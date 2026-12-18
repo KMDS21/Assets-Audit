@@ -17,6 +17,7 @@
     "db:migrate": "prisma migrate deploy",
     "db:migrate:dev": "prisma migrate dev",
     "db:seed": "tsx prisma/seed.ts",
+    "db:app-role": "tsx scripts/setup-app-role.ts",
     "db:up": "docker compose up -d db",
     "test": "tsx tests/run-tests.ts"
   },
