@@ -11,6 +11,18 @@ const server = app.listen(config.port, () => {
   logger.info({ port: config.port, env: config.nodeEnv }, "AssetFlow API listening");
 });
 
+server.on("error", (err: NodeJS.ErrnoException) => {
+  if (err.code === "EADDRINUSE") {
+    logger.error(
+      { port: config.port },
+      `Port ${config.port} is already in use. Stop the other process or set PORT to a free port in .env.`,
+    );
+  } else {
+    logger.error({ err }, "HTTP server error");
+  }
+  process.exit(1);
+});
+
 async function shutdown(signal: string) {
   logger.info({ signal }, "Shutting down API");
   server.close(async () => {

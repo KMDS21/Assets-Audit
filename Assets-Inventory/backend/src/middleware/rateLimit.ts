@@ -1,5 +1,5 @@
 /* Rate limiters: stricter for login and refresh, generous general API limit. */
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import { AppError } from "../lib/errors.ts";
 
 function failResponse(code: string, message: string) {
