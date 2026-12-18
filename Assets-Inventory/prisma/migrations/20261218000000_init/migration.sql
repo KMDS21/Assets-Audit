@@ -795,8 +795,6 @@ BEGIN
     EXECUTE 'GRANT USAGE ON SCHEMA public TO assetflow_app';
     EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO assetflow_app';
     EXECUTE 'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO assetflow_app';
-  END IF;
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user) THEN
     BEGIN
       EXECUTE format('GRANT assetflow_app TO %I', current_user);
     EXCEPTION WHEN insufficient_privilege THEN
