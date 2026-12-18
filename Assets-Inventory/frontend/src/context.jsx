@@ -264,12 +264,11 @@ export function AppProvider({ children }) {
     setPhase("booting");
     setLoginError("");
     try {
+      // Only call /me when an access token exists. Anonymous first visits go straight
+      // to the sign-in screen without triggering an unnecessary 401 on /auth/refresh.
       if (!loadToken()) {
-        const ok = await refreshSession();
-        if (!ok) {
-          setPhase("login");
-          return;
-        }
+        setPhase("login");
+        return;
       }
       const sess = await loadSession();
       if (sess.mustChangePassword) {
@@ -380,7 +379,7 @@ export function AppProvider({ children }) {
     async ({ companyCode, username, password }) => {
       const r = await api("/auth/login", {
         method: "POST",
-        body: { companyCode, username, password },
+        body: { ...(companyCode ? { companyCode } : {}), username, password },
         noAuthRedirect: true,
         retry: false,
       });

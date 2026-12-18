@@ -4,7 +4,6 @@ import { Icon } from "../ui.jsx";
 
 export default function Login() {
   const { signIn, loginError, theme, toggleTheme } = useApp();
-  const [companyCode, setCompanyCode] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -13,15 +12,14 @@ export default function Login() {
   const submit = async (e) => {
     e.preventDefault();
     setError("");
-    const code = companyCode.trim().toUpperCase();
     const user = username.trim();
-    if (!code || !user || !password) {
-      setError("Company code, username and password are required.");
+    if (!user || !password) {
+      setError("Username and password are required.");
       return;
     }
     setBusy(true);
     try {
-      await signIn({ companyCode: code, username: user, password });
+      await signIn({ username: user, password });
     } catch (err) {
       setError(err?.message || "Sign in failed");
     } finally {
@@ -81,21 +79,7 @@ export default function Login() {
           </div>
           <p className="eyebrow">WELCOME BACK</p>
           <h2>Sign in</h2>
-          <p className="muted small">Use the company code and username provided by your platform administrator.</p>
-          <div className="field">
-            <label htmlFor="loginCompany">Company code</label>
-            <input
-              id="loginCompany"
-              name="companyCode"
-              type="text"
-              autoComplete="organization"
-              placeholder="e.g. GTB"
-              maxLength={24}
-              value={companyCode}
-              onChange={(e) => setCompanyCode(e.target.value.toUpperCase())}
-              required
-            />
-          </div>
+          <p className="muted small">Use the username and password provided by your platform administrator.</p>
           <div className="field">
             <label htmlFor="loginUsername">Username</label>
             <input
@@ -129,7 +113,7 @@ export default function Login() {
             {busy ? "Signing in…" : "Sign in"} <Icon name="chevron" size={16} />
           </button>
           <p className="login-help">
-            Platform staff? Use company code <code>PLATFORM</code>.
+            Sign in with your username and password. If the same username exists in two companies, you will be asked for the company code.
           </p>
         </form>
       </section>
