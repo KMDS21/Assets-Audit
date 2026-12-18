@@ -1,0 +1,1008 @@
+/* Client companies, company setup (locations, categories, asset types, settings,
+ * roles, features) and provider access rules.
+ */
+import { Router } from "express";
+import type { Company, Prisma } from "@prisma/client";
+import {
+  ALL_FEATURES,
+  COMPANY_ROLE_ALLOWED_PERMISSIONS,
+  CREATABLE_ROLE_KEYS,
+  DEFAULT_ASSET_NUMBER_PATTERN,
+  DEFAULT_FEATURES,
+  DEFAULT_WARRANTY_WARN_DAYS,
+  FEATURE_DEFS,
+  PERMISSION_DEFS,
+  ROLE_LABELS,
+  ROLE_TEMPLATES,
+  assetTypeSchema,
+  assetTypeUpdateSchema,
+  categorySchema,
+  categoryUpdateSchema,
+  companyCreateSchema,
+  companyStatusSchema,
+  companyUpdateSchema,
+  featuresUpdateSchema,
+  locationSchema,
+  locationUpdateSchema,
+  numberingPreviewSchema,
+  parsePattern,
+  rolePermissionsSchema,
+  settingsUpdateSchema,
+  sanitizeCompanyPermissions,
+  type PermissionKey,
+  type RoleKey,
+} from "@assetflow/shared";
+import { accessibleCompanyIds, authorizeCompany } from "../lib/access.ts";
+import { writeAudit } from "../lib/audit.ts";
+import { badRequest, conflict, forbidden, notFound } from "../lib/errors.ts";
+import { ah, body, query, uuidParam } from "../lib/http.ts";
+import { previewNumbering, validatePatternOrThrow } from "../lib/numbering-service.ts";
+import { withScopedDb, type Db } from "../lib/prisma.ts";
+import {
+  serializeAssetType,
+  serializeCategory,
+  serializeCompany,
+  serializeLocation,
+  serializeRole,
+} from "../lib/serializers.ts";
+import { requireAuth, requirePermission, requirePlatform } from "../middleware/auth.ts";
+import { z } from "zod";
+
+const companyListQuery = z.object({
+  q: z.string().trim().max(120).optional(),
+  status: z.enum(["ACTIVE", "SUSPENDED", "ARCHIVED"]).optional(),
+});
+
+function auditActor(actor: { userId: string; name: string; roleKey: string }) {
+  return { userId: actor.userId, name: actor.name, roleKey: actor.roleKey };
+}
+
+export function companyPayload(company: Company, counts?: Record<string, number>) {
+  return { ...serializeCompany(company), ...(counts ? { counts } : {}) };
+}
+
+async function createCompanyRoles(tx: Db, companyId: string): Promise<void> {
+  const roleDefs: Array<{ key: "COMPANY_MANAGER" | "COMPANY_AUDITOR"; name: string }> = [
+    { key: "COMPANY_MANAGER", name: ROLE_LABELS.COMPANY_MANAGER },
+    { key: "COMPANY_AUDITOR", name: ROLE_LABELS.COMPANY_AUDITOR },
+  ];
+  for (const def of roleDefs) {
+    const role = await tx.role.create({
+      data: {
+        companyId,
+        key: def.key,
+        name: def.name,
+        level: "company",
+        isLocked: false,
+        creatableRoleKeys: CREATABLE_ROLE_KEYS[def.key as RoleKey],
+      },
+    });
+    const perms = ROLE_TEMPLATES[def.key];
+    if (perms.length) {
+      await tx.rolePermission.createMany({
+        data: perms.map((permissionKey) => ({ roleId: role.id, permissionKey })),
+      });
+    }
+  }
+}
+
+async function createCompanyFeatures(tx: Db, companyId: string): Promise<void> {
+  const features = await tx.feature.findMany();
+  const keys = features.length ? features.map((f) => f.key) : ALL_FEATURES;
+  const enabled = new Set<string>(DEFAULT_FEATURES);
+  await tx.companyFeature.createMany({
+    data: keys.map((featureKey) => ({ companyId, featureKey, enabled: enabled.has(featureKey) })),
+  });
+}
+
+async function companyCounts(tx: Db, companyId: string) {
+  const [users, assets, locations, holders] = await Promise.all([
+    tx.user.count({ where: { companyId } }),
+    tx.asset.count({ where: { companyId, deletedAt: null } }),
+    tx.location.count({ where: { companyId } }),
+    tx.holder.count({ where: { companyId } }),
+  ]);
+  return { users, assets, locations, holders };
+}
+
+function parseFeatureInput(input: unknown): Map<string, boolean> {
+  const result = new Map<string, boolean>();
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      if (typeof item === "string") {
+        if (!(ALL_FEATURES as string[]).includes(item)) throw badRequest(`Unknown feature ${item}.`, "UNKNOWN_FEATURE");
+        result.set(item, true);
+      } else if (item && typeof item === "object") {
+        const obj = item as { key?: string; enabled?: boolean };
+        if (!obj.key || !(ALL_FEATURES as string[]).includes(obj.key)) {
+          throw badRequest(`Unknown feature ${String(obj.key)}.`, "UNKNOWN_FEATURE");
+        }
+        result.set(obj.key, obj.enabled !== false);
+      }
+    }
+  }
+  // core features are always enabled
+  result.set("core_register", true);
+  result.set("core_admin", true);
+  return result;
+}
+
+export function companiesRouter(): Router {
+  const router = Router();
+  router.use(requireAuth);
+
+  /* ---------------- Companies ---------------- */
+
+  router.get(
+    "/companies",
+    requirePlatform,
+    requirePermission("companies_manage", "companies_create"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const q = query(companyListQuery, req);
+      const data = await withScopedDb(actor, async (tx) => {
+        const ids = await accessibleCompanyIds(tx, actor);
+        const where: Prisma.CompanyWhereInput = { id: { in: ids } };
+        if (q.status) where.status = q.status;
+        if (q.q) {
+          where.OR = [
+            { name: { contains: q.q, mode: "insensitive" } },
+            { code: { contains: q.q, mode: "insensitive" } },
+          ];
+        }
+        const rows = await tx.company.findMany({
+          where,
+          orderBy: { name: "asc" },
+          include: {
+            _count: {
+              select: {
+                users: true,
+                assets: { where: { deletedAt: null } },
+                locations: true,
+                holders: true,
+              },
+            },
+          },
+        });
+        return rows.map((c) => ({
+          ...serializeCompany(c),
+          counts: {
+            users: c._count.users,
+            assets: c._count.assets,
+            locations: c._count.locations,
+            holders: c._count.holders,
+          },
+        }));
+      });
+      res.json({ items: data, total: data.length });
+    }),
+  );
+
+  router.post(
+    "/companies",
+    requirePlatform,
+    requirePermission("companies_create"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const input = body(companyCreateSchema, req);
+      const code = input.code.trim().toUpperCase();
+      const pattern = (input.assetNumberPattern || DEFAULT_ASSET_NUMBER_PATTERN).trim().toUpperCase();
+      validatePatternOrThrow(pattern);
+      const created = await withScopedDb(actor, async (tx) => {
+        const clash = await tx.company.findFirst({ where: { code: { equals: code, mode: "insensitive" } } });
+        if (clash) throw conflict("A company with that code already exists.", "COMPANY_CODE_TAKEN");
+        let providerManagerId: string | null = null;
+        if (actor.roleKey === "PROVIDER_MANAGER") {
+          providerManagerId = actor.userId;
+        } else if (input.managerId) {
+          const manager = await tx.user.findUnique({ where: { id: input.managerId }, include: { role: true } });
+          if (!manager || manager.userType !== "PROVIDER" || manager.role.key !== "PROVIDER_MANAGER") {
+            throw badRequest("The selected provider manager was not found.", "MANAGER_NOT_FOUND");
+          }
+          providerManagerId = manager.id;
+        }
+        const company = await tx.company.create({
+          data: {
+            code,
+            name: input.name,
+            assetNumberPattern: pattern,
+            warrantyWarnDays: input.warrantyWarnDays ?? DEFAULT_WARRANTY_WARN_DAYS,
+            foundPageEnabled: input.foundPageEnabled ?? false,
+            maxUsers: input.maxUsers ?? 25,
+            maxAssets: input.maxAssets ?? 500,
+            maxLocations: input.maxLocations ?? 5,
+            providerContact: input.providerContact ?? null,
+          },
+        });
+        await createCompanyRoles(tx, company.id);
+        await createCompanyFeatures(tx, company.id);
+        if (providerManagerId) {
+          await tx.managerAssignment.create({
+            data: { userId: providerManagerId, companyId: company.id, isPrimary: true },
+          });
+        }
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "company_created",
+          entityType: "company",
+          entityId: company.id,
+          entityLabel: company.code,
+          summary: `Created company ${company.name}`,
+          details: { code: company.code, pattern },
+        });
+        const counts = await companyCounts(tx, company.id);
+        return companyPayload(company, counts);
+      });
+      res.status(201).json(created);
+    }),
+  );
+
+  router.get(
+    "/companies/:companyId",
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      if (actor.isPlatform) {
+        if (!actor.isSuperAdmin && !actor.permissions.has("companies_manage")) {
+          throw forbidden("You do not have permission to do this.", "FORBIDDEN");
+        }
+      }
+      const result = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const counts = await companyCounts(tx, company.id);
+        const features = await tx.companyFeature.findMany({ where: { companyId: company.id } });
+        return {
+          ...companyPayload(company, counts),
+          features: features.map((f) => ({ key: f.featureKey, enabled: f.enabled })),
+        };
+      });
+      res.json(result);
+    }),
+  );
+
+  router.patch(
+    "/companies/:companyId",
+    requirePlatform,
+    requirePermission("companies_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const input = body(companyUpdateSchema, req);
+      const result = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const counts = await companyCounts(tx, company.id);
+        if (input.maxUsers !== undefined && input.maxUsers < counts.users) {
+          throw conflict("New account limit is below the current number of accounts.", "LIMIT_BELOW_USAGE");
+        }
+        if (input.maxAssets !== undefined && input.maxAssets < counts.assets) {
+          throw conflict("New asset limit is below the current number of assets.", "LIMIT_BELOW_USAGE");
+        }
+        if (input.maxLocations !== undefined && input.maxLocations < counts.locations) {
+          throw conflict("New location limit is below the current number of locations.", "LIMIT_BELOW_USAGE");
+        }
+        const updated = await tx.company.update({
+          where: { id: company.id },
+          data: {
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.providerContact !== undefined ? { providerContact: input.providerContact ?? null } : {}),
+            ...(input.maxUsers !== undefined ? { maxUsers: input.maxUsers } : {}),
+            ...(input.maxAssets !== undefined ? { maxAssets: input.maxAssets } : {}),
+            ...(input.maxLocations !== undefined ? { maxLocations: input.maxLocations } : {}),
+          },
+        });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "company_updated",
+          entityType: "company",
+          entityId: company.id,
+          entityLabel: company.code,
+          summary: `Updated company ${updated.name}`,
+          details: input,
+        });
+        return companyPayload(updated, counts);
+      });
+      res.json(result);
+    }),
+  );
+
+  router.post(
+    "/companies/:companyId/status",
+    requirePlatform,
+    requirePermission("companies_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const input = body(companyStatusSchema, req);
+      const result = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const updated = await tx.company.update({
+          where: { id: company.id },
+          data: { status: input.status },
+        });
+        if (input.status !== "ACTIVE") {
+          const users = await tx.user.findMany({ where: { companyId: company.id }, select: { id: true } });
+          if (users.length) {
+            await tx.refreshToken.updateMany({
+              where: { userId: { in: users.map((u) => u.id) }, revokedAt: null },
+              data: { revokedAt: new Date() },
+            });
+          }
+        }
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "company_status_changed",
+          entityType: "company",
+          entityId: company.id,
+          entityLabel: company.code,
+          summary: `Changed company status from ${company.status} to ${updated.status}`,
+          details: { from: company.status, to: updated.status, reason: input.reason },
+        });
+        return serializeCompany(updated);
+      });
+      res.json(result);
+    }),
+  );
+
+  /* ---------------- Locations ---------------- */
+
+  router.get(
+    "/companies/:companyId/locations",
+    requirePlatform,
+    requirePermission("locations_manage", "companies_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const items = await withScopedDb(actor, async (tx) => {
+        await authorizeCompany(tx, actor, companyId);
+        const rows = await tx.location.findMany({ where: { companyId }, orderBy: { code: "asc" } });
+        return rows.map(serializeLocation);
+      });
+      res.json({ items });
+    }),
+  );
+
+  router.post(
+    "/companies/:companyId/locations",
+    requirePlatform,
+    requirePermission("locations_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const input = body(locationSchema, req);
+      const code = input.code.trim().toUpperCase();
+      const created = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const count = await tx.location.count({ where: { companyId: company.id } });
+        if (count >= company.maxLocations) {
+          throw conflict("This company has reached its location limit.", "LOCATION_LIMIT");
+        }
+        const clash = await tx.location.findFirst({
+          where: { companyId: company.id, code: { equals: code, mode: "insensitive" } },
+        });
+        if (clash) throw conflict("A location with that code already exists.", "LOCATION_CODE_TAKEN");
+        const loc = await tx.location.create({
+          data: {
+            companyId: company.id,
+            code,
+            name: input.name,
+            address: input.address ?? null,
+            isActive: input.isActive ?? true,
+          },
+        });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "location_created",
+          entityType: "location",
+          entityId: loc.id,
+          entityLabel: loc.code,
+          summary: `Created location ${loc.name}`,
+        });
+        return serializeLocation(loc);
+      });
+      res.status(201).json(created);
+    }),
+  );
+
+  router.patch(
+    "/companies/:companyId/locations/:locationId",
+    requirePlatform,
+    requirePermission("locations_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const locationId = uuidParam(req.params.locationId, "Location");
+      const input = body(locationUpdateSchema, req);
+      const updated = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const loc = await tx.location.findFirst({ where: { id: locationId, companyId: company.id } });
+        if (!loc) throw notFound("Location not found.");
+        let code = loc.code;
+        if (input.code !== undefined) {
+          code = input.code.trim().toUpperCase();
+          const clash = await tx.location.findFirst({
+            where: {
+              companyId: company.id,
+              code: { equals: code, mode: "insensitive" },
+              NOT: { id: loc.id },
+            },
+          });
+          if (clash) throw conflict("A location with that code already exists.", "LOCATION_CODE_TAKEN");
+        }
+        const updatedLoc = await tx.location.update({
+          where: { id: loc.id },
+          data: {
+            ...(input.code !== undefined ? { code } : {}),
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.address !== undefined ? { address: input.address ?? null } : {}),
+            ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+          },
+        });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "location_updated",
+          entityType: "location",
+          entityId: loc.id,
+          entityLabel: updatedLoc.code,
+          summary: `Updated location ${updatedLoc.name}`,
+          details: input,
+        });
+        return serializeLocation(updatedLoc);
+      });
+      res.json(updated);
+    }),
+  );
+
+  router.delete(
+    "/companies/:companyId/locations/:locationId",
+    requirePlatform,
+    requirePermission("locations_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const locationId = uuidParam(req.params.locationId, "Location");
+      await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const loc = await tx.location.findFirst({ where: { id: locationId, companyId: company.id } });
+        if (!loc) throw notFound("Location not found.");
+        const assets = await tx.asset.count({ where: { locationId: loc.id, deletedAt: null } });
+        if (assets > 0) throw conflict("This location still holds assets.", "LOCATION_IN_USE");
+        await tx.location.delete({ where: { id: loc.id } });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "location_deleted",
+          entityType: "location",
+          entityId: loc.id,
+          entityLabel: loc.code,
+          summary: `Deleted location ${loc.name}`,
+        });
+      });
+      res.status(204).send();
+    }),
+  );
+
+  /* ---------------- Categories & asset types ---------------- */
+
+  router.get(
+    "/companies/:companyId/categories",
+    requirePlatform,
+    requirePermission("categories_manage", "companies_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const items = await withScopedDb(actor, async (tx) => {
+        await authorizeCompany(tx, actor, companyId);
+        const rows = await tx.assetCategory.findMany({
+          where: { companyId },
+          orderBy: { code: "asc" },
+          include: { types: { orderBy: { code: "asc" } } },
+        });
+        return rows.map((c) => ({
+          ...serializeCategory(c),
+          types: c.types.map(serializeAssetType),
+        }));
+      });
+      res.json({ items });
+    }),
+  );
+
+  router.post(
+    "/companies/:companyId/categories",
+    requirePlatform,
+    requirePermission("categories_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const input = body(categorySchema, req);
+      const code = input.code.trim().toUpperCase();
+      if (input.numberingPattern) validatePatternOrThrow(input.numberingPattern);
+      const created = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const clash = await tx.assetCategory.findFirst({
+          where: { companyId: company.id, code: { equals: code, mode: "insensitive" } },
+        });
+        if (clash) throw conflict("A category with that code already exists.", "CATEGORY_CODE_TAKEN");
+        const cat = await tx.assetCategory.create({
+          data: {
+            companyId: company.id,
+            code,
+            name: input.name,
+            numberingPattern: input.numberingPattern ? input.numberingPattern.toUpperCase() : null,
+          },
+        });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "category_created",
+          entityType: "asset_category",
+          entityId: cat.id,
+          entityLabel: cat.code,
+          summary: `Created category ${cat.name}`,
+        });
+        return serializeCategory(cat);
+      });
+      res.status(201).json(created);
+    }),
+  );
+
+  router.patch(
+    "/companies/:companyId/categories/:categoryId",
+    requirePlatform,
+    requirePermission("categories_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const categoryId = uuidParam(req.params.categoryId, "Category");
+      const input = body(categoryUpdateSchema, req);
+      if (input.numberingPattern) validatePatternOrThrow(input.numberingPattern);
+      const updated = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const cat = await tx.assetCategory.findFirst({ where: { id: categoryId, companyId: company.id } });
+        if (!cat) throw notFound("Category not found.");
+        let code = cat.code;
+        if (input.code !== undefined) {
+          code = input.code.trim().toUpperCase();
+          const clash = await tx.assetCategory.findFirst({
+            where: { companyId: company.id, code: { equals: code, mode: "insensitive" }, NOT: { id: cat.id } },
+          });
+          if (clash) throw conflict("A category with that code already exists.", "CATEGORY_CODE_TAKEN");
+        }
+        const updatedCat = await tx.assetCategory.update({
+          where: { id: cat.id },
+          data: {
+            ...(input.code !== undefined ? { code } : {}),
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.numberingPattern !== undefined
+              ? { numberingPattern: input.numberingPattern ? input.numberingPattern.toUpperCase() : null }
+              : {}),
+          },
+        });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "category_updated",
+          entityType: "asset_category",
+          entityId: cat.id,
+          entityLabel: updatedCat.code,
+          summary: `Updated category ${updatedCat.name}`,
+          details: input,
+        });
+        return serializeCategory(updatedCat);
+      });
+      res.json(updated);
+    }),
+  );
+
+  router.delete(
+    "/companies/:companyId/categories/:categoryId",
+    requirePlatform,
+    requirePermission("categories_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const categoryId = uuidParam(req.params.categoryId, "Category");
+      await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const cat = await tx.assetCategory.findFirst({ where: { id: categoryId, companyId: company.id } });
+        if (!cat) throw notFound("Category not found.");
+        const types = await tx.assetType.count({ where: { categoryId: cat.id } });
+        if (types > 0) throw conflict("This category still has asset types.", "CATEGORY_IN_USE");
+        await tx.assetCategory.delete({ where: { id: cat.id } });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "category_deleted",
+          entityType: "asset_category",
+          entityId: cat.id,
+          entityLabel: cat.code,
+          summary: `Deleted category ${cat.name}`,
+        });
+      });
+      res.status(204).send();
+    }),
+  );
+
+  router.get(
+    "/companies/:companyId/asset-types",
+    requirePlatform,
+    requirePermission("categories_manage", "companies_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const items = await withScopedDb(actor, async (tx) => {
+        await authorizeCompany(tx, actor, companyId);
+        const rows = await tx.assetType.findMany({
+          where: { category: { companyId } },
+          orderBy: [{ category: { code: "asc" } }, { code: "asc" }],
+          include: { category: { select: { id: true, code: true, name: true } } },
+        });
+        return rows.map((t) => ({
+          ...serializeAssetType(t),
+          category: t.category,
+        }));
+      });
+      res.json({ items });
+    }),
+  );
+
+  router.post(
+    "/companies/:companyId/asset-types",
+    requirePlatform,
+    requirePermission("categories_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const input = body(assetTypeSchema, req);
+      const code = input.code.trim().toUpperCase();
+      const created = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const category = await tx.assetCategory.findFirst({ where: { id: input.categoryId, companyId: company.id } });
+        if (!category) throw badRequest("Select a valid category.", "CATEGORY_NOT_FOUND");
+        const clash = await tx.assetType.findFirst({
+          where: { categoryId: category.id, code: { equals: code, mode: "insensitive" } },
+        });
+        if (clash) throw conflict("An asset type with that code already exists in this category.", "TYPE_CODE_TAKEN");
+        const type = await tx.assetType.create({
+          data: { categoryId: category.id, code, name: input.name },
+        });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "asset_type_created",
+          entityType: "asset_type",
+          entityId: type.id,
+          entityLabel: type.code,
+          summary: `Created asset type ${type.name}`,
+        });
+        return serializeAssetType(type);
+      });
+      res.status(201).json(created);
+    }),
+  );
+
+  router.patch(
+    "/companies/:companyId/asset-types/:typeId",
+    requirePlatform,
+    requirePermission("categories_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const typeId = uuidParam(req.params.typeId, "Asset type");
+      const input = body(assetTypeUpdateSchema, req);
+      const updated = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const type = await tx.assetType.findFirst({
+          where: { id: typeId, category: { companyId: company.id } },
+        });
+        if (!type) throw notFound("Asset type not found.");
+        let categoryId = type.categoryId;
+        if (input.categoryId !== undefined && input.categoryId !== type.categoryId) {
+          const assetCount = await tx.asset.count({ where: { typeId: type.id } });
+          if (assetCount > 0) throw conflict("Cannot move an asset type that is in use.", "TYPE_IN_USE");
+          const category = await tx.assetCategory.findFirst({ where: { id: input.categoryId, companyId: company.id } });
+          if (!category) throw badRequest("Select a valid category.", "CATEGORY_NOT_FOUND");
+          categoryId = category.id;
+        }
+        let code = type.code;
+        if (input.code !== undefined) {
+          code = input.code.trim().toUpperCase();
+          const clash = await tx.assetType.findFirst({
+            where: { categoryId, code: { equals: code, mode: "insensitive" }, NOT: { id: type.id } },
+          });
+          if (clash) throw conflict("An asset type with that code already exists in this category.", "TYPE_CODE_TAKEN");
+        }
+        const updatedType = await tx.assetType.update({
+          where: { id: type.id },
+          data: {
+            categoryId,
+            code,
+            ...(input.name !== undefined ? { name: input.name } : {}),
+          },
+        });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "asset_type_updated",
+          entityType: "asset_type",
+          entityId: type.id,
+          entityLabel: updatedType.code,
+          summary: `Updated asset type ${updatedType.name}`,
+          details: input,
+        });
+        return serializeAssetType(updatedType);
+      });
+      res.json(updated);
+    }),
+  );
+
+  router.delete(
+    "/companies/:companyId/asset-types/:typeId",
+    requirePlatform,
+    requirePermission("categories_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const typeId = uuidParam(req.params.typeId, "Asset type");
+      await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const type = await tx.assetType.findFirst({ where: { id: typeId, category: { companyId: company.id } } });
+        if (!type) throw notFound("Asset type not found.");
+        const assets = await tx.asset.count({ where: { typeId: type.id } });
+        if (assets > 0) throw conflict("This asset type is still used by assets.", "TYPE_IN_USE");
+        await tx.assetType.delete({ where: { id: type.id } });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "asset_type_deleted",
+          entityType: "asset_type",
+          entityId: type.id,
+          entityLabel: type.code,
+          summary: `Deleted asset type ${type.name}`,
+        });
+      });
+      res.status(204).send();
+    }),
+  );
+
+  /* ---------------- Settings, numbering preview & features ---------------- */
+
+  router.get(
+    "/companies/:companyId/settings",
+    requirePlatform,
+    requirePermission("settings_manage", "companies_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const result = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        return {
+          assetNumberPattern: company.assetNumberPattern,
+          warrantyWarnDays: company.warrantyWarnDays,
+          foundPageEnabled: company.foundPageEnabled,
+          providerContact: company.providerContact,
+          maxUsers: company.maxUsers,
+          maxAssets: company.maxAssets,
+          maxLocations: company.maxLocations,
+        };
+      });
+      res.json(result);
+    }),
+  );
+
+  router.patch(
+    "/companies/:companyId/settings",
+    requirePlatform,
+    requirePermission("settings_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const input = body(settingsUpdateSchema, req);
+      if (input.assetNumberPattern !== undefined) validatePatternOrThrow(input.assetNumberPattern);
+      const result = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const updated = await tx.company.update({
+          where: { id: company.id },
+          data: {
+            ...(input.assetNumberPattern !== undefined
+              ? { assetNumberPattern: input.assetNumberPattern.trim().toUpperCase() }
+              : {}),
+            ...(input.warrantyWarnDays !== undefined ? { warrantyWarnDays: input.warrantyWarnDays } : {}),
+            ...(input.foundPageEnabled !== undefined ? { foundPageEnabled: input.foundPageEnabled } : {}),
+          },
+        });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "settings_updated",
+          entityType: "company",
+          entityId: company.id,
+          entityLabel: company.code,
+          summary: "Updated company settings",
+          details: {
+            assetNumberPattern: { from: company.assetNumberPattern, to: updated.assetNumberPattern },
+            warrantyWarnDays: { from: company.warrantyWarnDays, to: updated.warrantyWarnDays },
+            foundPageEnabled: { from: company.foundPageEnabled, to: updated.foundPageEnabled },
+          },
+        });
+        return {
+          assetNumberPattern: updated.assetNumberPattern,
+          warrantyWarnDays: updated.warrantyWarnDays,
+          foundPageEnabled: updated.foundPageEnabled,
+          providerContact: updated.providerContact,
+          maxUsers: updated.maxUsers,
+          maxAssets: updated.maxAssets,
+          maxLocations: updated.maxLocations,
+        };
+      });
+      res.json(result);
+    }),
+  );
+
+  router.post(
+    "/companies/:companyId/settings/numbering/preview",
+    requirePlatform,
+    requirePermission("settings_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const input = body(numberingPreviewSchema, req);
+      const result = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        return previewNumbering(tx, company, input);
+      });
+      res.json(result);
+    }),
+  );
+
+  router.get(
+    "/companies/:companyId/features",
+    requirePlatform,
+    requirePermission("settings_manage", "companies_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const result = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const rows = await tx.companyFeature.findMany({ where: { companyId: company.id } });
+        const map = new Map(rows.map((r) => [r.featureKey, r.enabled]));
+        return FEATURE_DEFS.map((f) => ({
+          key: f.key,
+          label: f.label,
+          description: f.description,
+          isCore: f.isCore,
+          enabled: f.isCore ? true : (map.get(f.key) ?? (DEFAULT_FEATURES as string[]).includes(f.key)),
+        }));
+      });
+      res.json({ items: result });
+    }),
+  );
+
+  router.put(
+    "/companies/:companyId/features",
+    requirePlatform,
+    requirePermission("settings_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const rawInput = body(featuresUpdateSchema, req);
+      const arr = Array.isArray(rawInput.features) ? rawInput.features : [];
+      const wanted = parseFeatureInput(arr);
+      const result = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const existingFeatures = await tx.feature.findMany();
+        const keys = new Set<string>([...existingFeatures.map((f) => f.key), ...ALL_FEATURES]);
+        for (const [key, enabled] of wanted.entries()) {
+          if (!keys.has(key)) throw badRequest(`Unknown feature ${key}.`, "UNKNOWN_FEATURE");
+          await tx.companyFeature.upsert({
+            where: { companyId_featureKey: { companyId: company.id, featureKey: key } },
+            create: { companyId: company.id, featureKey: key, enabled },
+            update: { enabled },
+          });
+        }
+        const rows = await tx.companyFeature.findMany({ where: { companyId: company.id } });
+        const map = new Map(rows.map((r) => [r.featureKey, r.enabled]));
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "features_updated",
+          entityType: "company",
+          entityId: company.id,
+          entityLabel: company.code,
+          summary: "Updated feature modules",
+          details: Object.fromEntries(wanted),
+        });
+        return FEATURE_DEFS.map((f) => ({
+          key: f.key,
+          label: f.label,
+          description: f.description,
+          isCore: f.isCore,
+          enabled: f.isCore ? true : (map.get(f.key) ?? false),
+        }));
+      });
+      res.json({ items: result });
+    }),
+  );
+
+  /* ---------------- Company roles ---------------- */
+
+  router.get(
+    "/companies/:companyId/roles",
+    requirePlatform,
+    requirePermission("roles_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const items = await withScopedDb(actor, async (tx) => {
+        await authorizeCompany(tx, actor, companyId);
+        const roles = await tx.role.findMany({
+          where: { companyId },
+          include: { rolePermissions: true },
+          orderBy: { key: "asc" },
+        });
+        return roles.map(serializeRole);
+      });
+      res.json({
+        items,
+        permissionCatalog: PERMISSION_DEFS,
+        allowedPermissions: COMPANY_ROLE_ALLOWED_PERMISSIONS,
+      });
+    }),
+  );
+
+  router.put(
+    "/roles/:roleId/permissions",
+    requirePlatform,
+    requirePermission("roles_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const roleId = uuidParam(req.params.roleId, "Role");
+      const input = body(rolePermissionsSchema, req);
+      const updated = await withScopedDb(actor, async (tx) => {
+        const role = await tx.role.findUnique({ where: { id: roleId } });
+        if (!role || !role.companyId) throw notFound("Role not found.");
+        const company = await authorizeCompany(tx, actor, role.companyId);
+        if (role.key !== "COMPANY_MANAGER" && role.key !== "COMPANY_AUDITOR") {
+          throw badRequest("Only company roles can be edited.", "ROLE_NOT_EDITABLE");
+        }
+        const allowed = new Set<string>(COMPANY_ROLE_ALLOWED_PERMISSIONS[role.key]);
+        for (const key of input.permissions) {
+          if (!allowed.has(key)) {
+            throw badRequest(`Permission "${key}" cannot be granted to ${role.name}.`, "PERMISSION_NOT_ALLOWED", {
+              permission: key,
+            });
+          }
+        }
+        const clean = sanitizeCompanyPermissions(role.key, input.permissions).permissions;
+        await tx.rolePermission.deleteMany({ where: { roleId: role.id } });
+        if (clean.length) {
+          await tx.rolePermission.createMany({
+            data: clean.map((permissionKey) => ({ roleId: role.id, permissionKey })),
+          });
+        }
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "role_permissions_updated",
+          entityType: "role",
+          entityId: role.id,
+          entityLabel: role.key,
+          summary: `Updated permissions for ${role.name}`,
+          details: { permissions: clean },
+        });
+        const fresh = await tx.role.findUnique({
+          where: { id: role.id },
+          include: { rolePermissions: true },
+        });
+        return serializeRole(fresh!);
+      });
+      res.json(updated);
+    }),
+  );
+
+  return router;
+}
