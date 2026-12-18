@@ -1,0 +1,430 @@
+// Asset Platform — Blueprint v3 database model (19 models, 5 enums)
+// Database: PostgreSQL on Neon (pooled DATABASE_URL for the API, DIRECT_URL for migrations).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum CompanyStatus {
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+enum UserType {
+  PROVIDER
+  COMPANY
+}
+
+enum AssetCondition {
+  NEW
+  GOOD
+  FAIR
+  POOR
+  DAMAGED
+}
+
+enum AssetStatus {
+  IN_USE
+  IN_STORE
+  DISPOSED
+  LOST
+}
+
+enum MovementType {
+  REGISTERED
+  LOCATION_TRANSFER
+  ASSIGNED
+  UNASSIGNED
+}
+
+model Company {
+  id                 String        @id @default(uuid()) @db.Uuid
+  code               String        @unique
+  name               String
+  status             CompanyStatus @default(ACTIVE)
+  assetNumberPattern String        @default("{COMPANY}/{CAT}/{TYPE}{SEQ:3}")
+  warrantyWarnDays   Int           @default(90)
+  foundPageEnabled   Boolean       @default(false)
+  maxUsers           Int           @default(25)
+  maxAssets          Int           @default(500)
+  maxLocations       Int           @default(5)
+  providerContact    String?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  users              User[]
+  roles              Role[]
+  features           CompanyFeature[]
+  managerAssignments ManagerAssignment[]
+  locations          Location[]
+  categories         AssetCategory[]
+  numberSeries       NumberSeries[]
+  holders            Holder[]
+  assets             Asset[]
+  movements          AssetMovement[]     @relation("MovementCompany")
+  conditionLogs      AssetConditionLog[]
+
+  @@map("companies")
+}
+
+model User {
+  id                 String     @id @default(uuid()) @db.Uuid
+  companyId          String?    @db.Uuid
+  roleId             String     @db.Uuid
+  userType           UserType
+  loginKey           String     @unique
+  username           String
+  name               String
+  email              String?
+  passwordHash       String
+  isActive           Boolean    @default(true)
+  mustChangePassword Boolean    @default(false)
+  lastLoginAt        DateTime?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  company            Company?   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  role               Role       @relation(fields: [roleId], references: [id])
+  managerAssignments ManagerAssignment[]
+  userLocations      UserLocation[]
+  refreshTokens      RefreshToken[]
+  createdAssets      Asset[]              @relation("AssetCreatedBy")
+  assignmentsGiven   AssetAssignment[]    @relation("AssignmentAssignedBy")
+  assignmentsTaken   AssetAssignment[]    @relation("AssignmentReleasedBy")
+  movementsPerformed AssetMovement[]      @relation("MovementPerformedBy")
+  conditionChanges   AssetConditionLog[]  @relation("ConditionChangedBy")
+
+  @@index([companyId])
+  @@index([roleId])
+  @@map("users")
+}
+
+model Role {
+  id                String           @id @default(uuid()) @db.Uuid
+  companyId         String?          @db.Uuid
+  key               String
+  name              String
+  level             String           @default("company")
+  isLocked          Boolean          @default(false)
+  creatableRoleKeys String[]         @default([])
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  company           Company?         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  users             User[]
+  rolePermissions   RolePermission[]
+
+  @@unique([companyId, key])
+  @@index([key])
+  @@map("roles")
+}
+
+model Permission {
+  key         String           @id
+  label       String
+  description String           @default("")
+  groupName   String           @default("General")
+  roleLinks   RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId        String     @db.Uuid
+  permissionKey String
+  role          Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission    Permission @relation(fields: [permissionKey], references: [key], onDelete: Cascade)
+
+  @@id([roleId, permissionKey])
+  @@index([permissionKey])
+  @@map("role_permissions")
+}
+
+model Feature {
+  key          String           @id
+  label        String
+  description  String           @default("")
+  isCore       Boolean          @default(false)
+  companyLinks CompanyFeature[]
+
+  @@map("features")
+}
+
+model CompanyFeature {
+  companyId  String  @db.Uuid
+  featureKey String
+  enabled    Boolean @default(true)
+  company    Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  feature    Feature @relation(fields: [featureKey], references: [key], onDelete: Cascade)
+
+  @@id([companyId, featureKey])
+  @@map("company_features")
+}
+
+model ManagerAssignment {
+  userId    String   @db.Uuid
+  companyId String   @db.Uuid
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@id([userId, companyId])
+  @@index([companyId])
+  @@map("manager_assignments")
+}
+
+model UserLocation {
+  userId     String   @db.Uuid
+  locationId String   @db.Uuid
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  location   Location @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@id([userId, locationId])
+  @@index([locationId])
+  @@map("user_locations")
+}
+
+model RefreshToken {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  tokenHash    String    @unique
+  familyId     String    @db.Uuid
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  replacedById String?   @db.Uuid
+  ip           String?
+  userAgent    String?
+  createdAt    DateTime  @default(now())
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+model Location {
+  id            String          @id @default(uuid()) @db.Uuid
+  companyId     String          @db.Uuid
+  code          String
+  name          String
+  address       String?
+  isActive      Boolean         @default(true)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  company       Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  userLocations UserLocation[]
+  assets        Asset[]
+  movementsFrom AssetMovement[] @relation("MovementFromLocation")
+  movementsTo   AssetMovement[] @relation("MovementToLocation")
+
+  @@unique([companyId, code])
+  @@index([companyId])
+  @@map("locations")
+}
+
+model AssetCategory {
+  id               String        @id @default(uuid()) @db.Uuid
+  companyId        String        @db.Uuid
+  code             String
+  name             String
+  numberingPattern String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  company          Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  types            AssetType[]
+
+  @@unique([companyId, code])
+  @@index([companyId])
+  @@map("asset_categories")
+}
+
+model AssetType {
+  id         String        @id @default(uuid()) @db.Uuid
+  categoryId String        @db.Uuid
+  code       String
+  name       String
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+  category   AssetCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  assets     Asset[]
+
+  @@unique([categoryId, code])
+  @@index([categoryId])
+  @@map("asset_types")
+}
+
+model NumberSeries {
+  companyId String  @db.Uuid
+  seriesKey String
+  lastValue Int     @default(0)
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@id([companyId, seriesKey])
+  @@map("number_series")
+}
+
+model Holder {
+  id              String          @id @default(uuid()) @db.Uuid
+  companyId       String          @db.Uuid
+  name            String
+  employeeNo      String?
+  department      String?
+  isActive        Boolean         @default(true)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  company         Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  assets          Asset[]
+  assignments     AssetAssignment[]
+  movementsFrom   AssetMovement[] @relation("MovementFromHolder")
+  movementsTo     AssetMovement[] @relation("MovementToHolder")
+
+  @@index([companyId])
+  @@index([companyId, name])
+  @@map("holders")
+}
+
+model Asset {
+  id                 String            @id @default(uuid()) @db.Uuid
+  companyId          String            @db.Uuid
+  publicId           String            @unique
+  assetNumber        String
+  assetNumberKey     String
+  typeId             String            @db.Uuid
+  locationId         String            @db.Uuid
+  holderId           String?           @db.Uuid
+  name               String
+  brand              String?
+  model              String?
+  serialNumber       String?
+  specifications     String?
+  supplier           String?
+  purchaseDate       DateTime?         @db.Date
+  hasWarranty        Boolean           @default(false)
+  warrantyStart      DateTime?         @db.Date
+  warrantyEnd        DateTime?         @db.Date
+  warrantyNotes      String?
+  condition          AssetCondition    @default(GOOD)
+  conditionUpdatedAt DateTime?
+  status             AssetStatus       @default(IN_STORE)
+  notes              String?
+  deletedAt          DateTime?
+  createdById        String?           @db.Uuid
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  company            Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  type               AssetType         @relation(fields: [typeId], references: [id])
+  location           Location          @relation(fields: [locationId], references: [id])
+  holder             Holder?           @relation(fields: [holderId], references: [id], onDelete: SetNull)
+  createdBy          User?             @relation("AssetCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  assignments        AssetAssignment[]
+  movements          AssetMovement[]
+  conditionLogs      AssetConditionLog[]
+
+  @@unique([companyId, assetNumberKey])
+  @@index([companyId])
+  @@index([typeId])
+  @@index([locationId])
+  @@index([holderId])
+  @@index([status])
+  @@index([condition])
+  @@index([warrantyEnd])
+  @@index([deletedAt])
+  @@map("assets")
+}
+
+model AssetAssignment {
+  id                 String          @id @default(uuid()) @db.Uuid
+  assetId            String          @db.Uuid
+  holderId           String          @db.Uuid
+  assignedAt         DateTime        @default(now())
+  releasedAt         DateTime?
+  assignedByUserId   String?         @db.Uuid
+  releasedByUserId   String?         @db.Uuid
+  conditionOut       AssetCondition?
+  conditionIn        AssetCondition?
+  note               String?
+  asset              Asset           @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  holder             Holder          @relation(fields: [holderId], references: [id])
+  assignedBy         User?           @relation("AssignmentAssignedBy", fields: [assignedByUserId], references: [id], onDelete: SetNull)
+  releasedBy         User?           @relation("AssignmentReleasedBy", fields: [releasedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([assetId, releasedAt])
+  @@index([holderId])
+  @@map("asset_assignments")
+}
+
+model AssetMovement {
+  id               String       @id @default(uuid()) @db.Uuid
+  companyId        String       @db.Uuid
+  assetId          String       @db.Uuid
+  type             MovementType
+  fromLocationId   String?      @db.Uuid
+  toLocationId     String?      @db.Uuid
+  fromHolderId     String?      @db.Uuid
+  toHolderId       String?      @db.Uuid
+  reason           String?
+  performedByUserId String?     @db.Uuid
+  occurredAt       DateTime     @default(now())
+  createdAt        DateTime     @default(now())
+
+  company          Company      @relation("MovementCompany", fields: [companyId], references: [id], onDelete: Cascade)
+  asset            Asset        @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  fromLocation     Location?    @relation("MovementFromLocation", fields: [fromLocationId], references: [id], onDelete: SetNull)
+  toLocation       Location?    @relation("MovementToLocation", fields: [toLocationId], references: [id], onDelete: SetNull)
+  fromHolder       Holder?      @relation("MovementFromHolder", fields: [fromHolderId], references: [id], onDelete: SetNull)
+  toHolder         Holder?      @relation("MovementToHolder", fields: [toHolderId], references: [id], onDelete: SetNull)
+  performedBy      User?        @relation("MovementPerformedBy", fields: [performedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, occurredAt])
+  @@index([assetId, occurredAt])
+  @@map("asset_movements")
+}
+
+model AssetConditionLog {
+  id           String         @id @default(uuid()) @db.Uuid
+  companyId    String         @db.Uuid
+  assetId      String         @db.Uuid
+  oldCondition AssetCondition?
+  newCondition AssetCondition
+  note         String?
+  changedById  String?        @db.Uuid
+  changedAt    DateTime       @default(now())
+
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  asset     Asset   @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  changedBy User?   @relation("ConditionChangedBy", fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([assetId, changedAt])
+  @@index([companyId])
+  @@map("asset_condition_logs")
+}
+
+// Audit log deliberately has no foreign keys so it survives deletions.
+model AuditLog {
+  id          BigInt   @id @default(autoincrement())
+  companyId   String?  @db.Uuid
+  actorUserId String?  @db.Uuid
+  actorName   String
+  actorRole   String
+  action      String
+  entityType  String
+  entityLabel String?
+  entityId    String?
+  summary     String?
+  details     Json?
+  createdAt   DateTime @default(now())
+
+  @@index([companyId, createdAt])
+  @@index([action])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
