@@ -21,7 +21,7 @@ export default function Login() {
     }
     setBusy(true);
     try {
-      await signIn({ company_code: code, username: user, password });
+      await signIn({ companyCode: code, username: user, password });
     } catch (err) {
       setError(err?.message || "Sign in failed");
     } finally {
@@ -49,17 +49,18 @@ export default function Login() {
             <span>accounted for.</span>
           </h1>
           <p className="lede">
-            One provider platform for tagging, assigning and reconciling client-company assets — from the first handover to the final receipt.
+            One provider platform for tagging, assigning and reconciling client-company assets — with a permanent movement ledger and
+            company-scoped access for every role.
           </p>
           <ul className="login-points">
             <li>
-              {<Icon name="check" size={16} />} Permanent tag templates, warranty watch and QR labels
+              <Icon name="check" size={16} /> Company-specific number patterns, warranty watch and QR labels
             </li>
             <li>
-              {<Icon name="check" size={16} />} Assign, unassign, movements, gate scans and discrepancy cases
+              <Icon name="check" size={16} /> Named holders, location transfers and an append-only movement ledger
             </li>
             <li>
-              {<Icon name="check" size={16} />} Isolated workspaces for every client company
+              <Icon name="check" size={16} /> Read-only auditor access isolated to one company
             </li>
           </ul>
         </div>
@@ -80,12 +81,12 @@ export default function Login() {
           </div>
           <p className="eyebrow">WELCOME BACK</p>
           <h2>Sign in</h2>
-          <p className="muted small">Use your company code and the username provided by your administrator.</p>
+          <p className="muted small">Use the company code and username provided by your platform administrator.</p>
           <div className="field">
             <label htmlFor="loginCompany">Company code</label>
             <input
               id="loginCompany"
-              name="company_code"
+              name="companyCode"
               type="text"
               autoComplete="organization"
               placeholder="e.g. GTB"
@@ -96,13 +97,13 @@ export default function Login() {
             />
           </div>
           <div className="field">
-            <label htmlFor="loginUsername">Username or email</label>
+            <label htmlFor="loginUsername">Username</label>
             <input
               id="loginUsername"
               name="username"
               type="text"
               autoComplete="username"
-              placeholder="name or name@company.com"
+              placeholder="Your username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               required

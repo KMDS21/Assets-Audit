@@ -1,9 +1,9 @@
-/* Application store: session, permissions, theme, hash routing, toasts, dialogs
-   and global overlays. Server responses stay the source of truth. */
+/* Application store: session, active company, permissions, hash routing,
+   theme, toasts and confirm/prompt dialogs. */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, loadToken, onUnauthorized, setToken } from "./api.js";
+import { api, loadToken, logoutRequest, onUnauthorized, refreshSession, setToken } from "./api.js";
+import { getNav, pageAllowed, resolveHome } from "./nav.js";
 import { Icon, Modal } from "./ui.jsx";
-import { extraAllowedPages, getNav, isAuditorLike, resolveHome } from "./nav.js";
 
 export const AppContext = createContext(null);
 
@@ -13,74 +13,38 @@ export function useApp() {
   return ctx;
 }
 
-export const ROLE_HOME_LABELS = {
-  super_admin: "Platform command centre",
-  platform_manager: "Operations workspace",
-  company_admin: "Company overview",
-  company_manager: "Company operations",
-  manager: "Company operations",
-  employee: "My assets",
-  auditor: "Company audit (read-only)",
-};
+const WORKSPACE_KEYS = new Set(["assets", "movements", "holders", "people", "setup", "import", "reports", "activity"]);
 
-/* Blueprint role keys use COMPANY_AUDITOR while the provider-plan API uses
-   AUDITOR. Treat both as the same single-company auditor role. */
-export function canonicalRoleKey(value) {
-  const k = String(value || "").toLowerCase();
-  if (k === "company_auditor") return "auditor";
-  return k;
-}
-
-const PLATFORM_ROLE_KEYS = new Set(["super_admin", "platform_manager"]);
-
-export function normalizeSession(payload) {
-  const p = payload || {};
-  const user = p.user || p;
-  const roleKey = canonicalRoleKey(p.role_key || user.role_key || user.role || "");
-  const perms = p.permissions || user.permissions || [];
-  const feats = p.features || user.features || [];
-  const permSet = new Set(Array.isArray(perms) ? perms : []);
-  const featSet = new Set(Array.isArray(feats) ? feats : []);
-  const company = p.company || p.company_info || user.company || null;
-  const isPlatform = Boolean(
-    p.is_platform ?? p.platform ?? user.is_platform ?? user.platform ?? (PLATFORM_ROLE_KEYS.has(roleKey) && !user.company_id && !company),
-  );
-  const home = String(p.home || user.home || "");
-  const lowHome = home.toLowerCase();
-  let rawHomeKind = "";
-  if (lowHome.includes("employee") || lowHome.includes("my-asset") || lowHome.includes("my-request")) rawHomeKind = "employee";
-  else if (lowHome.includes("auditor") || lowHome.includes("audit-overview") || lowHome.includes("audit_only")) rawHomeKind = "auditor";
-  else if (lowHome.includes("manager") || lowHome.includes("company-operations") || lowHome.includes("operations")) rawHomeKind = "manager";
-  else if (lowHome.includes("company-overview") || lowHome.includes("company-admin") || lowHome.includes("admin")) rawHomeKind = "admin";
-  const roleLabel =
-    user.role_name ||
-    (roleKey
-      ? roleKey
-          .replaceAll("_", " ")
-          .replace(/^./, (c) => c.toUpperCase())
-      : "User");
-  const session = {
+function normalizeSession(me) {
+  const p = me || {};
+  const user = p.user || {};
+  const permissions = Array.isArray(p.permissions) ? p.permissions : [];
+  const features = Array.isArray(p.features) ? p.features : [];
+  const permSet = new Set(permissions);
+  const featSet = new Set(features);
+  const roleKey = p.role_key || user.roleKey || user.role_key || "";
+  const roleLabel = p.role_name || user.roleName || user.role_name || roleKey.replaceAll("_", " ").toLowerCase();
+  return {
     raw: p,
     me: user,
-    company: company || { id: user.company_id, name: user.company_name, code: user.company_code },
     roleKey,
-    roleLabel,
-    isPlatform,
+    roleLabel: roleLabel.replace(/^./, (c) => c.toUpperCase()),
+    isPlatform: Boolean(p.is_platform),
+    company: p.company || null,
+    companies: Array.isArray(p.companies) ? p.companies : [],
     permissionSet: permSet,
     featureSet: featSet,
-    mustChangePassword: Boolean(p.must_change_password ?? user.must_change_password),
-    home,
-    rawHomeKind,
-    scope: p.scope || user.scope || null,
+    mustChangePassword: Boolean(p.must_change_password),
+    home: p.home || "",
+    scope: p.scope || null,
     can(...list) {
+      if (roleKey === "SUPER_ADMIN") return true;
       return list.some((k) => permSet.has(k));
     },
     hasFeature(key) {
-      return isPlatform || featSet.has(key);
+      return roleKey === "SUPER_ADMIN" || featSet.has(key);
     },
   };
-  if (session.company && !session.company.id && !session.company.name && !session.company.code) session.company = null;
-  return session;
 }
 
 function readHash() {
@@ -99,11 +63,7 @@ function writeHash(page, params) {
     if (v !== undefined && v !== null && v !== "") u.set(k, v);
   }
   const q = u.toString();
-  return "#/" + page + (q ? "?" + q : "");
-}
-
-function allowedKeysFor(session) {
-  return [...getNav(session).map((n) => n.key), ...extraAllowedPages(session)];
+  return `#/${page}${q ? `?${q}` : ""}`;
 }
 
 export function applyThemeAttr(t) {
@@ -149,38 +109,6 @@ function DialogHost({ dialog, onClose }) {
     if (opts.required && !value.trim()) return;
     onClose(value);
   };
-  const body = isPrompt ? (
-    <div className="form-stack">
-      <div className="field">
-        <label htmlFor="dialogPromptInput">{opts.label || "Enter a value"}</label>
-        {opts.multiline ? (
-          <textarea
-            id="dialogPromptInput"
-            rows="3"
-            value={value}
-            placeholder={opts.placeholder || ""}
-            onChange={(e) => setValue(e.target.value)}
-          />
-        ) : (
-          <input
-            id="dialogPromptInput"
-            type="text"
-            value={value}
-            placeholder={opts.placeholder || ""}
-            onChange={(e) => setValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                submit();
-              }
-            }}
-          />
-        )}
-      </div>
-    </div>
-  ) : (
-    <p className="confirm-text">{opts.message}</p>
-  );
   return (
     <Modal
       open
@@ -204,7 +132,36 @@ function DialogHost({ dialog, onClose }) {
         </>
       }
     >
-      {body}
+      {isPrompt ? (
+        <div className="field">
+          <label htmlFor="dialogPromptInput">{opts.label || "Enter a value"}</label>
+          {opts.multiline ? (
+            <textarea
+              id="dialogPromptInput"
+              rows={3}
+              value={value}
+              placeholder={opts.placeholder || ""}
+              onChange={(e) => setValue(e.target.value)}
+            />
+          ) : (
+            <input
+              id="dialogPromptInput"
+              type="text"
+              value={value}
+              placeholder={opts.placeholder || ""}
+              onChange={(e) => setValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+            />
+          )}
+        </div>
+      ) : (
+        <p className="confirm-text">{opts.message}</p>
+      )}
     </Modal>
   );
 }
@@ -212,24 +169,28 @@ function DialogHost({ dialog, onClose }) {
 export function AppProvider({ children }) {
   const [phase, setPhase] = useState("booting");
   const [session, setSession] = useState(null);
-  const [loginError, setLoginError] = useState("");
-  const [meta, setMeta] = useState(null);
+  const [activeCompany, setActiveCompany] = useState(null);
   const [page, setPage] = useState("");
   const [params, setParams] = useState({});
   const [version, setVersion] = useState(0);
   const [theme, setThemeState] = useState(() => (document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light"));
   const [toasts, setToasts] = useState([]);
   const [dialog, setDialog] = useState(null);
-  const [overlay, setOverlay] = useState(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [loginError, setLoginError] = useState("");
 
   const sessionRef = useRef(null);
+  const activeCompanyRef = useRef(null);
   const dialogRef = useRef(null);
   const toastSeq = useRef(1);
+
   useEffect(() => {
     sessionRef.current = session;
   }, [session]);
+  useEffect(() => {
+    activeCompanyRef.current = activeCompany;
+  }, [activeCompany]);
   useEffect(() => {
     dialogRef.current = dialog;
   }, [dialog]);
@@ -254,87 +215,88 @@ export function AppProvider({ children }) {
     if (d?.resolve) d.resolve(result);
   }, []);
   const confirm = useCallback(
-    (opts) =>
-      new Promise((resolve) => {
-        setDialog({ kind: "confirm", opts: opts || {}, resolve });
-      }),
+    (opts) => new Promise((resolve) => setDialog({ kind: "confirm", opts: opts || {}, resolve })),
     [],
   );
   const prompt = useCallback(
-    (opts) =>
-      new Promise((resolve) => {
-        setDialog({ kind: "prompt", opts: opts || {}, resolve });
-      }),
+    (opts) => new Promise((resolve) => setDialog({ kind: "prompt", opts: opts || {}, resolve })),
     [],
   );
 
-  const syncFromHash = useCallback((sess) => {
-    if (!sess) return;
-    const allowed = allowedKeysFor(sess);
-    const { key, params: p } = readHash();
-    const navKeys = getNav(sess).map((n) => n.key);
-    const landing = resolveHome(sess, navKeys);
-    const nextPage = allowed.includes(key) ? key : landing;
-    setPage(nextPage);
-    setParams(p);
-    setVersion((v) => v + 1);
+  const pickCompany = useCallback((sess, requestedId) => {
+    if (!sess) return null;
+    if (!sess.isPlatform) return sess.company || null;
+    const list = sess.companies || [];
+    const id = requestedId || "";
+    return list.find((c) => c.id === id) || null;
+  }, []);
+
+  const syncFromHash = useCallback(
+    (sess, preferredCompany) => {
+      if (!sess) return;
+      const { key, params: p } = readHash();
+      const company = sess.isPlatform ? preferredCompany || pickCompany(sess, p.c) : sess.company || null;
+      setActiveCompany(company);
+      const allowed = getNav(sess, company).map((n) => n.key);
+      const fallback = resolveHome(sess, company);
+      const next = allowed.includes(key) ? key : fallback;
+      setPage(next);
+      setParams(p);
+      setVersion((v) => v + 1);
+      if (next !== key || (company && sess.isPlatform && p.c !== company.id && WORKSPACE_KEYS.has(next))) {
+        const nextParams = { ...p };
+        if (company && WORKSPACE_KEYS.has(next) && sess.isPlatform) nextParams.c = company.id;
+        window.history.replaceState(null, "", writeHash(next, nextParams));
+      }
+    },
+    [pickCompany],
+  );
+
+  const loadSession = useCallback(async () => {
+    const me = await api("/me");
+    const sess = normalizeSession(me);
+    sessionRef.current = sess;
+    setSession(sess);
+    return sess;
   }, []);
 
   const boot = useCallback(async () => {
     setPhase("booting");
     setLoginError("");
     try {
-      const me = await api("/me");
-      const sess = normalizeSession(me);
-      sessionRef.current = sess;
-      setSession(sess);
+      if (!loadToken()) {
+        const ok = await refreshSession();
+        if (!ok) {
+          setPhase("login");
+          return;
+        }
+      }
+      const sess = await loadSession();
       if (sess.mustChangePassword) {
         setPhase("force");
         return;
-      }
-      if (!sess.isPlatform) {
-        try {
-          const m = await api("/meta");
-          setMeta({
-            branches: m?.branches || [],
-            categories: m?.categories || [],
-            departments: m?.departments || [],
-            lifecycle: m?.lifecycle || ["In Use", "In Store", "Disposed", "Lost"],
-            statuses: m?.statuses || ["AVAILABLE", "ALLOCATED", "OUTSIDE", "QUARANTINE"],
-            conditions: m?.conditions || ["New", "Good", "Fair", "Poor", "Damaged"],
-            warranty_window_days: Number(m?.warranty_window_days) || 90,
-          });
-        } catch {
-          setMeta({ branches: [], categories: [], departments: [], lifecycle: ["In Use", "In Store", "Disposed", "Lost"], statuses: [], conditions: [], warranty_window_days: 90 });
-        }
-      } else {
-        setMeta(null);
       }
       syncFromHash(sess);
       setPhase("app");
       window.scrollTo({ top: 0 });
     } catch (err) {
-      if (err && err.status === 401) {
-        sessionRef.current = null;
-        setSession(null);
-        setLoginError("");
-        setPhase("login");
-        return;
-      }
       sessionRef.current = null;
       setSession(null);
-      setLoginError(err?.message || "Could not load your session.");
+      setActiveCompany(null);
+      setToken("");
+      setLoginError(err?.status === 401 ? "" : err?.message || "Could not load your session.");
       setPhase("login");
     }
-  }, [syncFromHash]);
+  }, [loadSession, syncFromHash]);
 
   useEffect(() => {
     onUnauthorized(() => {
       if (!sessionRef.current) return;
       sessionRef.current = null;
+      activeCompanyRef.current = null;
       setSession(null);
+      setActiveCompany(null);
       setToken("");
-      setOverlay(null);
       setAccountOpen(false);
       setLoginError("Your session has ended. Please sign in again.");
       setPhase("login");
@@ -342,10 +304,8 @@ export function AppProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    const t = loadToken();
     applyThemeAttr(document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
-    if (t) boot();
-    else setPhase("login");
+    boot();
   }, [boot]);
 
   useEffect(() => {
@@ -353,9 +313,8 @@ export function AppProvider({ children }) {
       const sess = sessionRef.current;
       if (!sess) return;
       setDrawerOpen(false);
-      setOverlay(null);
       setAccountOpen(false);
-      syncFromHash(sess);
+      syncFromHash(sess, activeCompanyRef.current);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -365,39 +324,79 @@ export function AppProvider({ children }) {
     (key, p = {}) => {
       const sess = sessionRef.current;
       if (!sess) return;
-      const allowed = allowedKeysFor(sess);
-      const target = allowed.includes(key) ? key : resolveHome(sess, getNav(sess).map((n) => n.key));
-      const hash = writeHash(target, p);
+      const currentCompany = activeCompanyRef.current;
+      const nextCompany =
+        sess.isPlatform && p.c !== undefined ? pickCompany(sess, p.c) : currentCompany;
+      const workspace = WORKSPACE_KEYS.has(key) && nextCompany;
+      const allowed = getNav(sess, workspace ? nextCompany : sess.isPlatform ? null : sess.company).map((n) => n.key);
+      const target = allowed.includes(key) ? key : resolveHome(sess, workspace ? nextCompany : null);
+      const nextParams = { ...p };
+      if (workspace && sess.isPlatform && !nextParams.c) nextParams.c = nextCompany.id;
+      if (!WORKSPACE_KEYS.has(target)) delete nextParams.c;
+      const hash = writeHash(target, nextParams);
       if (window.location.hash !== hash) window.history.pushState(null, "", hash);
+      setActiveCompany(workspace ? nextCompany : sess.isPlatform ? null : sess.company || null);
       setPage(target);
-      setParams(p);
+      setParams(nextParams);
       setVersion((v) => v + 1);
       setDrawerOpen(false);
-      setOverlay(null);
       window.scrollTo({ top: 0 });
     },
-    [],
+    [pickCompany],
   );
 
-  const refresh = useCallback(() => {
-    setVersion((v) => v + 1);
-  }, []);
+  const selectCompany = useCallback(
+    (id) => {
+      const sess = sessionRef.current;
+      if (!sess) return;
+      const company = pickCompany(sess, id);
+      if (!company) return;
+      setActiveCompany(company);
+      activeCompanyRef.current = company;
+      navigate("assets", { c: company.id });
+    },
+    [navigate, pickCompany],
+  );
+
+  const clearCompany = useCallback(() => {
+    setActiveCompany(null);
+    activeCompanyRef.current = null;
+    navigate("companies");
+  }, [navigate]);
+
+  const refresh = useCallback(() => setVersion((v) => v + 1), []);
+
+  const reloadSession = useCallback(async () => {
+    const sess = await loadSession();
+    if (activeCompanyRef.current) {
+      const fresh = pickCompany(sess, activeCompanyRef.current.id);
+      setActiveCompany(fresh);
+      activeCompanyRef.current = fresh;
+    }
+    return sess;
+  }, [loadSession, pickCompany]);
 
   const signIn = useCallback(
-    async ({ company_code, username, password }) => {
-      const r = await api("/auth/login", { method: "POST", body: { company_code, username, password }, noAuthRedirect: true });
-      setToken(r.token);
+    async ({ companyCode, username, password }) => {
+      const r = await api("/auth/login", {
+        method: "POST",
+        body: { companyCode, username, password },
+        noAuthRedirect: true,
+        retry: false,
+      });
+      setToken(r.access_token);
       await boot();
       return r;
     },
     [boot],
   );
 
-  const logout = useCallback(() => {
-    setToken("");
+  const logout = useCallback(async () => {
+    await logoutRequest();
     sessionRef.current = null;
+    activeCompanyRef.current = null;
     setSession(null);
-    setOverlay(null);
+    setActiveCompany(null);
     setAccountOpen(false);
     setDialog(null);
     dialogRef.current = null;
@@ -410,46 +409,24 @@ export function AppProvider({ children }) {
     setPhase("login");
   }, []);
 
-  const updateCompany = useCallback((patch) => {
-    setSession((s) => {
-      if (!s) return s;
-      const next = { ...s, company: { ...(s.company || {}), ...(patch || {}) } };
-      sessionRef.current = next;
-      return next;
-    });
-  }, []);
-
-  const openAsset = useCallback((id) => {
-    if (id) setOverlay({ kind: "asset", id: Number(id) });
-  }, []);
-  const openMovement = useCallback((id) => {
-    if (id) setOverlay({ kind: "movement", id: Number(id) });
-  }, []);
-  const closeOverlay = useCallback(() => setOverlay(null), []);
   const openAccount = useCallback(() => setAccountOpen(true), []);
   const closeAccount = useCallback(() => setAccountOpen(false), []);
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
   const value = useMemo(() => {
     const can = (...list) => Boolean(session && session.can(...list));
-    const hasFeature = (key) => Boolean(session && session.hasFeature(key));
-    const auditorLike = Boolean(
-      session && !session.isPlatform && (session.roleKey === "auditor" || isAuditorLike(session)),
-    );
     return {
       phase,
       session,
       me: session?.me || null,
-      company: session?.company || null,
+      company: activeCompany || session?.company || null,
+      activeCompany: activeCompany || session?.company || null,
+      companies: session?.companies || [],
       roleKey: session?.roleKey || "",
       roleLabel: session?.roleLabel || "",
-      auditorLike,
       isPlatform: Boolean(session?.isPlatform),
-      home: session?.home || "",
-      scope: session?.scope || null,
       can,
-      hasFeature,
-      meta,
+      hasFeature: (key) => Boolean(session && session.hasFeature(key)),
       page,
       params,
       version,
@@ -459,10 +436,6 @@ export function AppProvider({ children }) {
       toast,
       confirm,
       prompt,
-      overlay,
-      openAsset,
-      openMovement,
-      closeOverlay,
       accountOpen,
       openAccount,
       closeAccount,
@@ -470,43 +443,19 @@ export function AppProvider({ children }) {
       openDrawer: () => setDrawerOpen(true),
       closeDrawer,
       navigate,
+      selectCompany,
+      clearCompany,
       refresh,
+      reloadSession,
       signIn,
       logout,
       boot,
       loginError,
-      updateCompany,
-      setMeta,
     };
   }, [
-    phase,
-    session,
-    meta,
-    page,
-    params,
-    version,
-    theme,
-    setTheme,
-    toggleTheme,
-    toast,
-    confirm,
-    prompt,
-    overlay,
-    openAsset,
-    openMovement,
-    closeOverlay,
-    accountOpen,
-    openAccount,
-    closeAccount,
-    drawerOpen,
-    closeDrawer,
-    navigate,
-    refresh,
-    signIn,
-    logout,
-    boot,
-    loginError,
-    updateCompany,
+    phase, session, activeCompany, page, params, version, theme, setTheme, toggleTheme, toast, confirm,
+    prompt, accountOpen, openAccount, closeAccount, drawerOpen, closeDrawer, navigate, selectCompany,
+    clearCompany, refresh, reloadSession, signIn, logout, boot, loginError,
   ]);
 
   return (
@@ -518,15 +467,4 @@ export function AppProvider({ children }) {
   );
 }
 
-/* Shared helpers for classic loading/error page states (no external deps). */
-export function PageError({ message, onRetry }) {
-  return (
-    <div className="panel error-panel">
-      <h2>Could not load this screen</h2>
-      <p>{message || "Unexpected error"}</p>
-      <button type="button" className="btn primary" onClick={onRetry}>
-        <Icon name="refresh" size={15} /> Try again
-      </button>
-    </div>
-  );
-}
+export { Icon };

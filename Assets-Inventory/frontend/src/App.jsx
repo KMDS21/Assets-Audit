@@ -1,58 +1,45 @@
-/* Application root: boot/login/force-password phases, authenticated shell
-   (sidebar, top bar, mobile drawer, lookup), page router, account modal and
-   global asset/movement detail overlays. */
+/* Application root: boot/login/force-password phases, authenticated shell,
+   company switcher, hash routing and the public QR landing route. */
 import { useEffect, useState } from "react";
-import { api, qs } from "./api.js";
+import { api, loadToken, setToken } from "./api.js";
 import { useApp } from "./context.jsx";
 import { getNav } from "./nav.js";
 import { Icon, Modal, initials } from "./ui.jsx";
 import Login from "./pages/Login.jsx";
 import ForcePassword from "./pages/ForcePassword.jsx";
-import Overview from "./pages/Overview.jsx";
-import Assets, { AssetDetailModal } from "./pages/Assets.jsx";
-import Movements, { MovementDetailModal } from "./pages/Movements.jsx";
-import Gate from "./pages/Gate.jsx";
-import Cases from "./pages/Cases.jsx";
-import Reports from "./pages/Reports.jsx";
-import Audit from "./pages/Audit.jsx";
-import Users from "./pages/Users.jsx";
-import Roles from "./pages/Roles.jsx";
-import Settings from "./pages/Settings.jsx";
+import Companies from "./pages/Companies.jsx";
+import Assets from "./pages/Assets.jsx";
+import Movements from "./pages/Movements.jsx";
+import Holders from "./pages/Holders.jsx";
+import People from "./pages/People.jsx";
 import Setup from "./pages/Setup.jsx";
-import Import from "./pages/Import.jsx";
-import PlatformCompaniesPage from "./pages/Platform.jsx";
-import PlatformManagersPage from "./pages/PlatformManagers.jsx";
-import PlatformReportsPage from "./pages/PlatformReports.jsx";
-import PlatformAuditPage from "./pages/PlatformAudit.jsx";
-import PlatformSettingsPage from "./pages/PlatformSettings.jsx";
+import Reports from "./pages/Reports.jsx";
+import Activity from "./pages/Activity.jsx";
+import ImportPage from "./pages/Import.jsx";
+import ProviderTeam from "./pages/ProviderTeam.jsx";
+import PlatformReports from "./pages/PlatformReports.jsx";
+import PlatformActivity from "./pages/PlatformActivity.jsx";
 
 const PAGE_MODULES = {
-  overview: [Overview, {}],
-  assets: [Assets, { platform: false }],
-  movements: [Movements, {}],
-  gate: [Gate, {}],
-  cases: [Cases, {}],
-  reports: [Reports, {}],
-  users: [Users, {}],
-  roles: [Roles, {}],
-  audit: [Audit, {}],
-  setup: [Setup, {}],
-  settings: [Settings, {}],
-  import: [Import, {}],
-  "platform-overview": [Overview, {}],
-  "platform-companies": [PlatformCompaniesPage, {}],
-  "platform-managers": [PlatformManagersPage, {}],
-  "platform-assets": [Assets, { platform: true }],
-  "platform-reports": [PlatformReportsPage, {}],
-  "platform-audit": [PlatformAuditPage, {}],
-  "platform-settings": [PlatformSettingsPage, {}],
+  companies: Companies,
+  assets: Assets,
+  movements: Movements,
+  holders: Holders,
+  people: People,
+  setup: Setup,
+  import: ImportPage,
+  reports: Reports,
+  activity: Activity,
+  "provider-team": ProviderTeam,
+  "platform-reports": PlatformReports,
+  "platform-activity": PlatformActivity,
 };
 
 /* ---------------- account modal ---------------- */
 
 function AccountModal() {
   const app = useApp();
-  const { accountOpen, closeAccount, me, company, roleLabel, isPlatform, can, logout, navigate, toast } = app;
+  const { accountOpen, closeAccount, me, company, roleLabel, isPlatform, logout, toast } = app;
   const [pw, setPw] = useState({ current: "", next: "", confirm: "" });
   const [pwError, setPwError] = useState("");
   const [pwBusy, setPwBusy] = useState(false);
@@ -66,32 +53,20 @@ function AccountModal() {
 
   if (!accountOpen) return null;
 
-  const roleText = roleLabel || "";
-  const companyName = company?.name || company?.code || "—";
-  const canOpenPage = isPlatform || can("settings_admin", "roles_manage");
-
   const submit = async (e) => {
     e.preventDefault();
     setPwError("");
-    if (!pw.current || !pw.next) {
-      setPwError("All password fields are required.");
-      return;
-    }
-    if (pw.next.length < 10) {
-      setPwError("New password must be at least 10 characters.");
-      return;
-    }
-    if (pw.next !== pw.confirm) {
-      setPwError("New passwords do not match.");
-      return;
-    }
-    if (pw.next === pw.current) {
-      setPwError("Choose a password different from your current one.");
-      return;
-    }
+    if (!pw.current || !pw.next) return setPwError("All password fields are required.");
+    if (pw.next.length < 10) return setPwError("New password must be at least 10 characters.");
+    if (pw.next !== pw.confirm) return setPwError("New passwords do not match.");
+    if (pw.next === pw.current) return setPwError("Choose a password different from your current one.");
     setPwBusy(true);
     try {
-      await api("/settings/password", { method: "POST", body: { current_password: pw.current, new_password: pw.next } });
+      const r = await api("/auth/change-password", {
+        method: "POST",
+        body: { currentPassword: pw.current, newPassword: pw.next },
+      });
+      if (r?.access_token) setToken(r.access_token);
       setPw({ current: "", next: "", confirm: "" });
       toast("Password updated");
     } catch (err) {
@@ -114,18 +89,6 @@ function AccountModal() {
           <button type="button" className="btn danger ghost" onClick={logout}>
             <Icon name="logout" size={15} /> Sign out
           </button>
-          {canOpenPage ? (
-            <button
-              type="button"
-              className="btn subtle"
-              onClick={() => {
-                closeAccount();
-                navigate(isPlatform ? "platform-settings" : "settings");
-              }}
-            >
-              Open account page
-            </button>
-          ) : null}
           <button type="button" className="btn primary" onClick={closeAccount}>
             Close
           </button>
@@ -136,29 +99,34 @@ function AccountModal() {
         <span className="avatar large">{initials(me?.name || "AF")}</span>
         <div>
           <b>{me?.name || "—"}</b>
-          <div className="muted small">{roleText || "User"}</div>
+          <div className="muted small">{roleLabel || "User"}</div>
         </div>
       </div>
       <div className="detail-grid two spaced-top">
         <div className="detail-item">
           <small>Username</small>
-          <b className="mono">{me?.username || me?.email || "—"}</b>
+          <b className="mono">{me?.username || "—"}</b>
         </div>
         {!isPlatform ? (
           <>
             <div className="detail-item">
               <small>Company</small>
-              <b>{companyName}</b>
+              <b>{company?.name || "—"}</b>
             </div>
             <div className="detail-item">
               <small>Company code</small>
               <b className="mono">{company?.code || "—"}</b>
             </div>
           </>
-        ) : null}
+        ) : (
+          <div className="detail-item">
+            <small>Access</small>
+            <b>{me?.roleKey === "SUPER_ADMIN" ? "All companies" : `${app.companies.length} assigned compan${app.companies.length === 1 ? "y" : "ies"}`}</b>
+          </div>
+        )}
         <div className="detail-item">
           <small>Role</small>
-          <b>{roleText || "—"}</b>
+          <b>{roleLabel || "—"}</b>
         </div>
       </div>
 
@@ -166,7 +134,7 @@ function AccountModal() {
         <h3>Change password</h3>
         <span className="muted small">Minimum 10 characters</span>
       </div>
-      <form id="accountPwForm" className="form-stack" onSubmit={submit} noValidate>
+      <form className="form-stack" onSubmit={submit} noValidate>
         <div className="form-grid three">
           <div className="field">
             <label htmlFor="acCurrent">
@@ -204,32 +172,25 @@ function AccountModal() {
 
 function Shell() {
   const app = useApp();
-  const { session, me, company, roleKey, roleLabel, isPlatform, page, theme, toggleTheme, navigate, logout, closeOverlay, overlay, openAsset, openMovement, openDrawer, closeDrawer, drawerOpen, openAccount, can, toast } = app;
+  const {
+    session, me, activeCompany, companies, roleKey, roleLabel, isPlatform,
+    page, theme, toggleTheme, navigate, logout, selectCompany, clearCompany,
+    openDrawer, closeDrawer, drawerOpen, openAccount, can,
+  } = app;
   const [lookupQ, setLookupQ] = useState("");
 
-  const nav = getNav(session);
-  const companyName = company?.name || company?.code || "";
-  const companyMeta = `Code ${company?.code || "—"}`;
-  const roleText = roleLabel || String(roleKey || "").replaceAll("_", " ").toLowerCase() || "User";
-  const pageLabel = nav.find((n) => n.key === page)?.label || nav[0]?.label || "Overview";
-  const showLookup = !isPlatform && can("assets_view", "assets_view_all");
-  const mod = PAGE_MODULES[page] || PAGE_MODULES.overview;
-  const [PageComp, pageProps] = mod;
+  const nav = getNav(session, activeCompany);
+  const companyName = activeCompany?.name || session?.company?.name || "";
+  const companyCode = activeCompany?.code || session?.company?.code || "";
+  const pageLabel = nav.find((n) => n.key === page)?.label || nav[0]?.label || "Workspace";
+  const PageComp = PAGE_MODULES[page] || Companies;
 
-  const submitLookup = async (e) => {
+  const submitLookup = (e) => {
     e.preventDefault();
     const q = lookupQ.trim();
     if (!q) return;
-    try {
-      const r = await api("/lookup" + qs({ q }));
-      setLookupQ("");
-      if (r?.type === "asset" && r.id) openAsset(Number(r.id));
-      else if (r?.type === "movement" && r.id) openMovement(Number(r.id));
-      else toast("Nothing matched that code", "error");
-    } catch (err) {
-      if (err?.status === 401) return;
-      toast(err?.message || "Lookup failed", "error");
-    }
+    setLookupQ("");
+    navigate("assets", { q, ...(activeCompany && isPlatform ? { c: activeCompany.id } : {}) });
   };
 
   return (
@@ -242,27 +203,29 @@ function Shell() {
           </span>
           <div>
             <b>AssetFlow</b>
-            <small>{isPlatform ? "Platform" : "Asset control"}</small>
+            <small>{isPlatform ? "Provider platform" : "Asset control"}</small>
           </div>
         </div>
-        {!isPlatform ? (
+        {activeCompany || !isPlatform ? (
           <div className="workspace-card">
             <span className="workspace-badge">{initials(companyName || "Company")}</span>
             <div>
               <b>{companyName || "Company workspace"}</b>
-              <small>{companyMeta}</small>
+              <small>{companyCode ? `Code ${companyCode}` : "No company selected"}</small>
             </div>
           </div>
         ) : null}
-        <nav className="nav" id="nav" aria-label="Sections">
+        <nav className="nav" aria-label="Sections">
           {nav.map((n) => (
             <button
               key={n.key}
               type="button"
               className={`nav-item ${page === n.key ? "active" : ""}`}
-              data-nav={n.key}
               aria-current={page === n.key ? "page" : undefined}
-              onClick={() => navigate(n.key)}
+              onClick={() => {
+                if (n.key === "companies" && isPlatform) clearCompany();
+                else navigate(n.key);
+              }}
             >
               <Icon name={n.icon} size={18} />
               <span>{n.label}</span>
@@ -274,7 +237,7 @@ function Shell() {
             <span className="avatar">{initials(me?.name || "AF")}</span>
             <div className="profile-info">
               <b>{me?.name || ""}</b>
-              <small>{roleText}</small>
+              <small>{roleLabel}</small>
             </div>
             <button type="button" className="btn icon ghost" onClick={logout} title="Sign out" aria-label="Sign out">
               <Icon name="logout" size={18} />
@@ -289,16 +252,22 @@ function Shell() {
             <Icon name="menu" size={20} />
           </button>
           <div className="crumb">
-            {!isPlatform ? (
+            {isPlatform ? (
+              <>
+                <span>{activeCompany ? activeCompany.name : "Companies"}</span>
+                <Icon name="chevron" size={12} />
+              </>
+            ) : (
               <>
                 <span>{companyName || "Company workspace"}</span>
                 <Icon name="chevron" size={12} />
               </>
-            ) : null}
+            )}
             <b>{pageLabel}</b>
           </div>
-          {showLookup ? (
-            <form className="lookup" onSubmit={submitLookup} role="search" aria-label="Lookup asset tag or movement pass">
+
+          {(page === "assets" || page === "movements") && can("assets_view", "movements_view_all") ? (
+            <form className="lookup" onSubmit={submitLookup} role="search" aria-label="Search assets">
               <span className="lookup-icon">
                 <Icon name="search" size={16} />
               </span>
@@ -306,17 +275,33 @@ function Shell() {
                 type="search"
                 value={lookupQ}
                 onChange={(e) => setLookupQ(e.target.value)}
-                placeholder="Scan or type asset tag / movement pass"
+                placeholder="Search asset number or name"
                 autoComplete="off"
-                aria-label="Lookup asset tag or movement pass"
+                aria-label="Search asset number or name"
               />
             </form>
           ) : (
             <span className="top-spacer" />
           )}
+
           <div className="top-actions">
-            {!isPlatform && companyName ? <span className="pill blue top-company-chip">{companyName}</span> : null}
-            <span className="pill gray top-role-chip">{roleText}</span>
+            {isPlatform && companies.length ? (
+              <select
+                className="select sm top-company-select"
+                aria-label="Acting in company"
+                value={activeCompany?.id || ""}
+                onChange={(e) => (e.target.value ? selectCompany(e.target.value) : clearCompany())}
+              >
+                <option value="">All companies</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.code} · {c.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="pill gray top-role-chip">{roleLabel}</span>
+            )}
             <button
               type="button"
               className="btn icon ghost"
@@ -333,22 +318,94 @@ function Shell() {
         </header>
 
         <main className="page" id="main" tabIndex={-1}>
-          <PageComp key={page} {...pageProps} />
+          <PageComp key={`${page}:${activeCompany?.id || "none"}`} />
         </main>
       </div>
 
-      {overlay?.kind === "asset" ? <AssetDetailModal id={overlay.id} onClose={closeOverlay} /> : null}
-      {overlay?.kind === "movement" ? <MovementDetailModal id={overlay.id} onClose={closeOverlay} /> : null}
       <AccountModal />
+    </div>
+  );
+}
+
+/* ---------------- public QR landing ---------------- */
+
+function QrLanding({ publicId }) {
+  const [state, setState] = useState({ loading: true, data: null, error: null });
+  useEffect(() => {
+    loadToken();
+    api(`/qr/${encodeURIComponent(publicId)}`, { noAuthRedirect: true, retry: false })
+      .then((data) => setState({ loading: false, data, error: null }))
+      .catch((error) => {
+        if (error?.status === 401) {
+          window.history.replaceState(null, "", "/");
+          window.location.reload();
+          return;
+        }
+        setState({ loading: false, data: null, error });
+      });
+  }, [publicId]);
+
+  const openAsset = () => {
+    const id = state.data?.assetId;
+    const c = state.data?.companyId;
+    if (!id) return;
+    window.location.href = `/#/assets?asset=${encodeURIComponent(id)}${c ? `&c=${encodeURIComponent(c)}` : ""}`;
+  };
+
+  return (
+    <div className="login-view login-booting">
+      <section className="login-panel">
+        <div className="login-card">
+          <div className="login-brand">
+            <span className="brand-plate">
+              <img src="/cyruslogo.png" alt="Cyrus Information Technologies" className="brand-logo" />
+            </span>
+            <span>
+              <b>AssetFlow</b>
+              <small>Asset QR</small>
+            </span>
+          </div>
+          {state.loading ? (
+            <>
+              <p className="eyebrow">LOOKING UP</p>
+              <h2>Checking this asset</h2>
+              <p className="muted small">Please wait while we read the QR code.</p>
+            </>
+          ) : state.data?.status === "asset" ? (
+            <>
+              <p className="eyebrow">ASSET FOUND</p>
+              <h2>Open the asset record</h2>
+              <p className="muted small">You are signed in and allowed to view this asset.</p>
+              <button type="button" className="btn primary block spaced-top" onClick={openAsset}>
+                Open asset <Icon name="chevron" size={16} />
+              </button>
+            </>
+          ) : state.data?.status === "found" ? (
+            <>
+              <p className="eyebrow">FOUND ASSET</p>
+              <h2>{state.data.company?.name || "Company asset"}</h2>
+              <p className="muted small">
+                This asset belongs to {state.data.company?.name || "the company shown"}.
+                {state.data.providerContact ? ` Please contact ${state.data.providerContact}.` : " Please contact the provider."}
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="eyebrow">NOT AVAILABLE</p>
+              <h2>Asset not found</h2>
+              <p className="muted small">{state.error?.message || "This QR code does not match an asset."}</p>
+            </>
+          )}
+        </div>
+      </section>
     </div>
   );
 }
 
 /* ---------------- root ---------------- */
 
-export default function App() {
+function AppRoot() {
   const { phase } = useApp();
-
   if (phase === "booting") {
     return (
       <div className="login-view login-booting">
@@ -374,4 +431,10 @@ export default function App() {
   if (phase === "force") return <ForcePassword />;
   if (phase === "login") return <Login />;
   return <Shell />;
+}
+
+export default function App() {
+  const match = window.location.pathname.match(/^\/q\/([A-Za-z0-9_-]{6,64})\/?$/);
+  if (match) return <QrLanding publicId={match[1]} />;
+  return <AppRoot />;
 }
