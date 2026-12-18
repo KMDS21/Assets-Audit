@@ -70,5 +70,11 @@ export function requirePlatform(req: Request, res: Response, next: NextFunction)
   next();
 }
 
+export function requireSuperAdmin(req: Request, res: Response, next: NextFunction) {
+  if (!req.actor) return next(unauthorized("Not signed in.", "UNAUTHORIZED"));
+  if (!req.actor.isSuperAdmin) return next(forbidden("This action is restricted to the super admin.", "SUPER_ADMIN_ONLY"));
+  next();
+}
+
 /** Wrap a route handler so sync/async errors reach the error middleware. */
 export const route = ah;
