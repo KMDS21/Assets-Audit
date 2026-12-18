@@ -54,10 +54,13 @@ export function createApp(): Express {
   );
 
   const allowedOrigins = new Set(config.corsOrigins);
+  const localDevOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
   app.use(
     cors({
       origin(origin, callback) {
-        if (!origin || allowedOrigins.has(origin)) return callback(null, true);
+        // In development Vite may fall back to another localhost port when 5173 is busy.
+        const devLocal = config.nodeEnv !== "production" && origin && localDevOrigin.test(origin);
+        if (!origin || allowedOrigins.has(origin) || devLocal) return callback(null, true);
         callback(new AppError("This origin is not allowed.", 403, "CORS_NOT_ALLOWED"));
       },
       credentials: true,
