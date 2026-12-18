@@ -1457,10 +1457,19 @@ table.data.compact td {
 /* ---------- login ---------- */
 
 .login-view {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
   min-height: 100vh;
   background: var(--bg);
+}
+.login-theme-toggle {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  z-index: 5;
+  border-radius: 50%;
+  box-shadow: var(--shadow-sm);
 }
 .login-art {
   position: relative;
@@ -2817,6 +2826,10 @@ table.matrix tr.changed td.perm-cell {
   .login-panel {
     align-items: flex-start;
     padding: 24px 16px 40px;
+  }
+  .login-theme-toggle {
+    top: 14px;
+    right: 14px;
   }
 }
 

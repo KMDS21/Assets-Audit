@@ -29,6 +29,15 @@ export default function Login() {
 
   return (
     <div className="login-view">
+      <button
+        type="button"
+        className="btn subtle icon login-theme-toggle"
+        onClick={toggleTheme}
+        title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+        aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+      >
+        <Icon name={theme === "light" ? "moon" : "sun"} size={18} />
+      </button>
       <section className="login-art" aria-label="AssetFlow">
         <div className="login-brand">
           <span className="brand-plate">
@@ -66,17 +75,6 @@ export default function Login() {
       </section>
       <section className="login-panel">
         <form className="login-card" onSubmit={submit} noValidate>
-          <div className="login-card-top">
-            <button
-              type="button"
-              className="btn icon ghost"
-              onClick={toggleTheme}
-              title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-              aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-            >
-              <Icon name={theme === "light" ? "moon" : "sun"} size={18} />
-            </button>
-          </div>
           <p className="eyebrow">WELCOME BACK</p>
           <h2>Sign in</h2>
           <p className="muted small">Use the username and password provided by your platform administrator.</p>
