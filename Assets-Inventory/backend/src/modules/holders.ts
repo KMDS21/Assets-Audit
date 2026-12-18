@@ -75,7 +75,13 @@ function auditActor(actor: { userId: string; name: string; roleKey: string }) {
 
 export function holdersRouter(): Router {
   const router = Router();
-  router.use(requireAuth, requirePlatform, requirePermission("holders_manage"));
+  router.use(requireAuth);
+  // Keep the provider-only guard on holder paths; this router is mounted at /api/v1.
+  router.use(
+    ["/companies/:companyId/holders", "/holders"],
+    requirePlatform,
+    requirePermission("holders_manage"),
+  );
 
   router.get(
     "/companies/:companyId/holders",

@@ -10,7 +10,8 @@ import { computeCompanySummary, computeWarrantyRows } from "./reports.ts";
 
 export function platformRouter(): Router {
   const router = Router();
-  router.use(requireAuth, requirePlatform, requireSuperAdmin);
+  // Scope the super-admin guard to /platform paths; the router is mounted at /api/v1.
+  router.use("/platform", requireAuth, requirePlatform, requireSuperAdmin);
 
   router.get(
     "/platform/overview",

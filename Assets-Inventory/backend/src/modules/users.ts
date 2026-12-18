@@ -91,7 +91,11 @@ function payload(user: ManagedUser) {
 
 export function usersRouter(): Router {
   const router = Router();
-  router.use(requireAuth, requirePermission("users_manage"));
+  router.use(requireAuth);
+  // Scope the permission guard to account routes so this router can be mounted at /api/v1
+  // without affecting unrelated endpoints.
+  router.use("/companies/:companyId/users", requirePermission("users_manage"));
+  router.use("/users", requirePermission("users_manage"));
 
   router.get(
     "/companies/:companyId/users",

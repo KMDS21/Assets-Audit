@@ -94,6 +94,8 @@ export function createApp(): Express {
   const api = express.Router();
   api.use("/auth", authRouter());
   api.use(meRouter());
+  // Public QR endpoints first: later routers apply requireAuth to their mounted paths.
+  api.use(qrPublicRouter());
   api.use("/provider", providerRouter());
   api.use(companiesRouter());
   api.use(usersRouter());
@@ -101,7 +103,6 @@ export function createApp(): Express {
   // Specific /assets routes (labels, QR, import/export, reports) must be registered
   // before the generic /assets/:id routes in assetsRouter.
   api.use(labelsRouter());
-  api.use(qrPublicRouter());
   api.use(importExportRouter());
   api.use(reportsRouter());
   api.use(auditRouter());

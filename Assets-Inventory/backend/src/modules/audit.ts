@@ -23,10 +23,11 @@ const auditQuerySchema = z.object({
 
 export function auditRouter(): Router {
   const router = Router();
-  router.use(requireAuth, requirePermission("audit_view"));
+  router.use(requireAuth);
 
   router.get(
     "/audit",
+    requirePermission("audit_view"),
     ah(async (req, res) => {
       const actor = req.actor!;
       const q = query(auditQuerySchema, req);
