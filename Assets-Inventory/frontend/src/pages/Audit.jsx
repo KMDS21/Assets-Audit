@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, PageHead, Pill, fmtDateTime, humanize } from "../ui.jsx";
+import { OwnCompanyNotice } from "../components.jsx";
 
 function labelAction(a) {
   return String(a || "")
@@ -19,7 +20,8 @@ function actionTone(action) {
 }
 
 export default function Audit() {
-  const { version } = useApp();
+  const { version, company, auditorLike } = useApp();
+  const auditorScope = auditorLike;
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
   const [action, setAction] = useState("");
@@ -61,7 +63,12 @@ export default function Audit() {
 
   return (
     <>
-      <PageHead title="Activity log" sub="Append-only record of asset changes, approvals, handovers, gate scans and administrative actions." />
+      <PageHead
+        title={auditorScope ? "Activity" : "Activity log"}
+        sub="Append-only record of asset changes, approvals, handovers, gate scans and administrative actions."
+      />
+
+      {auditorScope ? <OwnCompanyNotice company={company} /> : null}
 
       <section className="panel">
         <div className="panel-head">

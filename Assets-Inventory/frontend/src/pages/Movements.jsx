@@ -15,7 +15,7 @@ import {
   humanize,
   pillTone,
 } from "../ui.jsx";
-import { Empty } from "../components.jsx";
+import { Empty, OwnCompanyNotice } from "../components.jsx";
 
 const CONDITIONS = ["New", "Good", "Fair", "Poor", "Damaged"];
 const ISSUE_CONDITIONS = ["Good", "New", "Fair", "Poor", "Damaged"];
@@ -49,7 +49,8 @@ function asRows(v) {
 
 export default function Movements() {
   const app = useApp();
-  const { can, version, refresh, toast, openMovement } = app;
+  const { can, version, refresh, toast, openMovement, company, auditorLike } = app;
+  const auditorScope = auditorLike;
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -62,13 +63,19 @@ export default function Movements() {
     setError("");
     try {
       let list = [];
-      try {
-        const d = await api("/bootstrap");
-        list = d.movements || [];
-      } catch (e) {
-        if (e?.status === 401) return;
+      if (auditorScope) {
+        // Auditors never touch the company dashboard payload; read the scoped ledger directly.
         const r = await api("/movements");
         list = asRows(r);
+      } else {
+        try {
+          const d = await api("/bootstrap");
+          list = d.movements || [];
+        } catch (e) {
+          if (e?.status === 401) return;
+          const r = await api("/movements");
+          list = asRows(r);
+        }
       }
       setRows(list);
     } catch (e) {
@@ -77,7 +84,7 @@ export default function Movements() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [auditorScope]);
 
   useEffect(() => {
     load();
@@ -106,7 +113,11 @@ export default function Movements() {
         ) : null}
       </PageHead>
 
-      {!canSeeAll ? <Notice tone="info">You are viewing your own movement requests only.</Notice> : null}
+      {auditorScope ? (
+        <OwnCompanyNotice company={company} />
+      ) : !canSeeAll ? (
+        <Notice tone="info">You are viewing your own movement requests only.</Notice>
+      ) : null}
 
       <section className="panel">
         <div className="panel-head">

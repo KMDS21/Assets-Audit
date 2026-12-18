@@ -1,9 +1,9 @@
 /* Role-specific landing views (D67): no shared dashboard.
    Platform command centre / operations workspace, company overview,
-   company operations, My assets and audit overview. */
+   company operations and My assets. Auditors land on Assets directly. */
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
-import { PageError, useApp } from "../context.jsx";
+import { PageError, canonicalRoleKey, useApp } from "../context.jsx";
 import { homeKind } from "../nav.js";
 import {
   Bars,
@@ -277,7 +277,7 @@ function ManagerOverview() {
         if (usersRes.status === "fulfilled") {
           const v = usersRes.value;
           const rows = v?.rows || (Array.isArray(v) ? v : []);
-          auditors = rows.filter((u) => String(u.role_key || u.role || "").toLowerCase() === "auditor");
+          auditors = rows.filter((u) => canonicalRoleKey(u.role_key || u.role) === "auditor");
         }
         setState({ loading: false, error: "", data: boot.value, auditors });
       } catch (e) {
@@ -598,136 +598,6 @@ function EmployeeOverview() {
         assetId={qrAsset?.id}
         onClose={() => setQrAsset(null)}
       />
-    </>
-  );
-}
-
-/* ---------------- tenant: auditor (Audit overview) ---------------- */
-
-function AuditorOverview() {
-  const { navigate, openMovement, refresh } = useApp();
-  const [state, setState] = useState({ loading: true, error: "", data: null });
-  const [tick, setTick] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    setState((s) => ({ ...s, loading: true, error: "" }));
-    api("/bootstrap")
-      .then((data) => {
-        if (!cancelled) setState({ loading: false, error: "", data });
-      })
-      .catch((e) => {
-        if (!cancelled && e?.status !== 401) setState({ loading: false, error: e?.message || "Could not load the audit overview.", data: null });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [tick]);
-
-  if (state.loading && !state.data) return <Loading label="Loading audit overview…" />;
-  if (state.error) return <PageError message={state.error} onRetry={() => setTick((t) => t + 1)} />;
-
-  const d = state.data || {};
-  const stats = parseStats(d.stats || {});
-  const b = parseBreakdowns(d.breakdowns || {});
-  const movements = d.movements || [];
-  const activity = d.audit || d.recentActivity || [];
-
-  return (
-    <>
-      <PageHead title="Audit overview" sub="Read-only view of the register, movements, warranty exposure and recorded activity.">
-        <button type="button" className="btn subtle" onClick={refresh}>
-          <Icon name="refresh" size={15} /> Refresh
-        </button>
-      </PageHead>
-
-      <Notice tone="info" title="Read-only access">
-        You can review the asset register, movements, reports and audit trail. Changes to assets, assignments and settings are made by the
-        company administration or the platform provider.
-      </Notice>
-
-      <div className="kpi-grid">
-        <Kpi label="Registered assets" value={stats.total} foot="In the company register" iconName="assets" />
-        <Kpi label="In use" value={stats.inUse} foot="Assigned to custodians" iconName="assign" tone="tone-blue" />
-        <Kpi label="In store" value={stats.inStore} foot="Unassigned in storage" iconName="building" />
-        <Kpi label="Outside premises" value={stats.outside} foot="Beyond the gate now" iconName="movements" tone="tone-blue" />
-        <Kpi label="Warranty expiring" value={stats.warrantyExpiring} foot="Within the warranty window" iconName="warning" tone="tone-amber" />
-        <Kpi label="Warranty expired" value={stats.warrantyExpired} foot="Past warranty date" iconName="warning" tone="tone-red" />
-        <Kpi label="Open movements" value={movements.filter((m) => !["CLOSED", "CANCELLED", "REJECTED"].includes(m.status)).length} foot="In progress" iconName="audit" tone="tone-blue" />
-        <Kpi label="Overdue returns" value={stats.overdue} foot="Past expected return date" iconName="audit" tone="tone-red" />
-        <Kpi label="Open cases" value={stats.openCases} foot="Discrepancies awaiting resolution" iconName="cases" tone="tone-amber" />
-      </div>
-
-      <section className="panel">
-        <div className="panel-head">
-          <div>
-            <h3>Quick links</h3>
-            <p>Jump to the read-only registers</p>
-          </div>
-        </div>
-        <div className="quick-grid">
-          <button type="button" className="quick-action" onClick={() => navigate("assets")}>
-            <span className="quick-action-icon"><Icon name="assets" size={18} /></span>
-            <span>
-              <b>Asset register</b>
-              <small>All company assets, condition and warranty</small>
-            </span>
-          </button>
-          <button type="button" className="quick-action" onClick={() => navigate("movements")}>
-            <span className="quick-action-icon"><Icon name="movements" size={18} /></span>
-            <span>
-              <b>Movements</b>
-              <small>Requests, approvals, gate scans and returns</small>
-            </span>
-          </button>
-          <button type="button" className="quick-action" onClick={() => navigate("reports")}>
-            <span className="quick-action-icon"><Icon name="reports" size={18} /></span>
-            <span>
-              <b>Reports</b>
-              <small>Company summary, warranty and overdue watchlists</small>
-            </span>
-          </button>
-          <button type="button" className="quick-action" onClick={() => navigate("audit")}>
-            <span className="quick-action-icon"><Icon name="audit" size={18} /></span>
-            <span>
-              <b>Audit log</b>
-              <small>Append-only record of company activity</small>
-            </span>
-          </button>
-        </div>
-      </section>
-
-      <div className="grid-2">
-        <Bars title="Assets by lifecycle" sub="In Use, In Store, Disposed and Lost" rows={b.byLifecycle} iconName="refresh" />
-        <Bars title="Assets by category" sub="Register mix by asset category" rows={b.byCategory} iconName="assets" />
-      </div>
-
-      <div className="grid-2">
-        <section className="panel">
-          <div className="panel-head">
-            <div>
-              <h3>Recent movements</h3>
-              <p>Latest movement records in the company</p>
-            </div>
-            <button type="button" className="link-btn" onClick={() => navigate("movements")}>
-              View all <Icon name="chevron" size={12} />
-            </button>
-          </div>
-          <MovementMiniTable rows={movements.slice(0, 8)} onOpen={openMovement} />
-        </section>
-        <section className="panel">
-          <div className="panel-head">
-            <div>
-              <h3>Recent activity</h3>
-              <p>Latest audited actions</p>
-            </div>
-            <button type="button" className="link-btn" onClick={() => navigate("audit")}>
-              Full audit log <Icon name="chevron" size={12} />
-            </button>
-          </div>
-          <Timeline items={activity} limit={8} />
-        </section>
-      </div>
     </>
   );
 }
@@ -1261,7 +1131,7 @@ export default function Overview() {
   }
   const kind = homeKind(session, session?.home);
   if (kind === "employee") return <EmployeeOverview />;
-  if (kind === "auditor") return <AuditorOverview />;
+  if (kind === "auditor") return null; // auditors land on their read-only Assets register
   if (kind === "manager") return <ManagerOverview />;
   return <CompanyAdminOverview />;
 }

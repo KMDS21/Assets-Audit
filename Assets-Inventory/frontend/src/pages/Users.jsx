@@ -4,17 +4,18 @@
    manager (users_manage_auditors) → auditors only. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, qs } from "../api.js";
-import { useApp } from "../context.jsx";
+import { canonicalRoleKey, useApp } from "../context.jsx";
 import { Icon, Modal, PageHead, Pill, fmtDateTime } from "../ui.jsx";
 import { CredentialsModal, Empty, Qty } from "../components.jsx";
 
 const PROVIDER_KEYS = new Set(["super_admin", "platform_manager", "platform_owner", "platform_admin"]);
 
 export function roleKeyOf(r) {
-  return String(r?.key || r?.role_key || r?.role || "").toLowerCase();
+  return canonicalRoleKey(r?.key || r?.role_key || r?.role || "");
 }
 export function roleNameOf(r) {
-  return r?.name || r?.role_name || String(r?.key || r?.role_key || r?.role || "").replaceAll("_", " ");
+  const key = canonicalRoleKey(r?.key || r?.role_key || r?.role || "");
+  return r?.name || r?.role_name || (key === "auditor" ? "Auditor" : String(key || "").replaceAll("_", " "));
 }
 
 function activeOf(u) {
@@ -65,7 +66,7 @@ export default function Users() {
       const d = await api("/users" + qs({ q: debouncedQ, page, page_size: pageSize, status, role_key: auditorOnly ? "auditor" : "" }));
       if (seq !== seqRef.current) return;
       let rows = d?.rows || (Array.isArray(d) ? d : []);
-      if (auditorOnly) rows = rows.filter((u) => String(u.role_key || u.role || "").toLowerCase() === "auditor");
+      if (auditorOnly) rows = rows.filter((u) => canonicalRoleKey(u.role_key || u.role) === "auditor");
       if (Array.isArray(d?.roles) && d.roles.length) setRoles(d.roles);
       setData({
         loading: false,
@@ -111,7 +112,7 @@ export default function Users() {
 
   const title = auditorOnly ? "Auditors" : "Users";
   const sub = auditorOnly
-    ? "Create and manage the company auditors who review assets, movements and reports."
+    ? "Create and manage the company auditors who review this company's assets, movements, reports and activity (read-only)."
     : "Create accounts for your colleagues, assign one of the company roles and manage access.";
 
   const openForm = (user) => {
@@ -270,8 +271,8 @@ export default function Users() {
 
       {auditorOnly ? (
         <div className="notice info">
-          <b>Auditor accounts</b>
-          <p>Managers create and manage auditors only. Company admins manage the other user roles.</p>
+          <b>Auditor accounts — own company only</b>
+          <p>Managers create and manage auditors only. Each auditor can open Assets, Movements, Reports and Activity for this company only, with read-only access; company admins manage the other user roles.</p>
         </div>
       ) : null}
 
@@ -460,7 +461,7 @@ export default function Users() {
                     </option>
                   ))}
                 </select>
-                <small>Permissions are controlled in Roles &amp; access.</small>
+                <small>Permissions are controlled in Roles &amp; access. Auditor accounts are bound to this company only and are read-only (Assets, Movements, Reports, Activity).</small>
               </div>
               <div className="field">
                 <label htmlFor="ufBranch">

@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, loadToken, onUnauthorized, setToken } from "./api.js";
 import { Icon, Modal } from "./ui.jsx";
-import { extraAllowedPages, getNav, resolveHome } from "./nav.js";
+import { extraAllowedPages, getNav, isAuditorLike, resolveHome } from "./nav.js";
 
 export const AppContext = createContext(null);
 
@@ -20,15 +20,23 @@ export const ROLE_HOME_LABELS = {
   company_manager: "Company operations",
   manager: "Company operations",
   employee: "My assets",
-  auditor: "Audit overview",
+  auditor: "Company audit (read-only)",
 };
+
+/* Blueprint role keys use COMPANY_AUDITOR while the provider-plan API uses
+   AUDITOR. Treat both as the same single-company auditor role. */
+export function canonicalRoleKey(value) {
+  const k = String(value || "").toLowerCase();
+  if (k === "company_auditor") return "auditor";
+  return k;
+}
 
 const PLATFORM_ROLE_KEYS = new Set(["super_admin", "platform_manager"]);
 
 export function normalizeSession(payload) {
   const p = payload || {};
   const user = p.user || p;
-  const roleKey = String(p.role_key || user.role_key || user.role || "").toLowerCase();
+  const roleKey = canonicalRoleKey(p.role_key || user.role_key || user.role || "");
   const perms = p.permissions || user.permissions || [];
   const feats = p.features || user.features || [];
   const permSet = new Set(Array.isArray(perms) ? perms : []);
@@ -425,6 +433,9 @@ export function AppProvider({ children }) {
   const value = useMemo(() => {
     const can = (...list) => Boolean(session && session.can(...list));
     const hasFeature = (key) => Boolean(session && session.hasFeature(key));
+    const auditorLike = Boolean(
+      session && !session.isPlatform && (session.roleKey === "auditor" || isAuditorLike(session)),
+    );
     return {
       phase,
       session,
@@ -432,6 +443,7 @@ export function AppProvider({ children }) {
       company: session?.company || null,
       roleKey: session?.roleKey || "",
       roleLabel: session?.roleLabel || "",
+      auditorLike,
       isPlatform: Boolean(session?.isPlatform),
       home: session?.home || "",
       scope: session?.scope || null,

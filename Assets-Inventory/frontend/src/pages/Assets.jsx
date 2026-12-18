@@ -18,7 +18,7 @@ import {
   fmtDateTime,
   humanize,
 } from "../ui.jsx";
-import { Empty, Loading, QrModal, WarrantyCell, downloadWithToast } from "../components.jsx";
+import { Empty, Loading, OwnCompanyNotice, QrModal, WarrantyCell, downloadWithToast } from "../components.jsx";
 
 const LIFECYCLES = ["In Use", "In Store", "Disposed", "Lost"];
 const CONDITIONS = ["New", "Good", "Fair", "Poor", "Damaged"];
@@ -97,12 +97,13 @@ function asArray(v) {
 
 export default function Assets({ platform = false }) {
   const app = useApp();
-  const { can, hasFeature, page: routeKey, params, version, refresh, navigate, toast, meta, isPlatform } = app;
+  const { can, hasFeature, page: routeKey, params, version, refresh, navigate, toast, meta, isPlatform, company, auditorLike } = app;
   const providerMode = platform || isPlatform;
   const canWrite = providerMode && can("platform_assets_manage");
   const canLabels = hasFeature("labels") && (can("labels_print") || providerMode);
   const canExport = hasFeature("import_export") && (can("export") || providerMode);
-  const employeeScope = !providerMode && !can("assets_view_all");
+  const auditorScope = !providerMode && auditorLike;
+  const employeeScope = !providerMode && !can("assets_view_all") && !auditorScope;
 
   const [filters, setFilters] = useState(emptyFilters);
   const [searchInput, setSearchInput] = useState("");
@@ -187,9 +188,9 @@ export default function Assets({ platform = false }) {
     if (providerMode && filters.company_id) loadCompanyData(filters.company_id);
   }, [providerMode, filters.company_id, loadCompanyData]);
 
-  /* deep-link params from other screens */
+  /* deep-link params from other screens (company scoping is provider-only) */
   useEffect(() => {
-    if (params.company) {
+    if (providerMode && params.company) {
       setCompanyId(String(params.company));
       setFilters((f) => ({ ...f, company_id: String(params.company), page: 1 }));
     }
@@ -489,9 +490,11 @@ export default function Assets({ platform = false }) {
   const pageTitle = employeeScope ? "My assets" : providerMode ? "Platform assets" : "Asset register";
   const pageSub = providerMode
     ? "Every client-company asset: tag, owner, warranty, condition, assignment and lifecycle."
-    : employeeScope
-      ? "Assets actively assigned to you, their condition and warranty position."
-      : "Company assets held from the provider — tags, warranty, condition and custodian assignment.";
+    : auditorScope
+      ? `Read-only register for ${company?.name || "your company"} only — tags, warranty, condition, custodian assignment and lifecycle.`
+      : employeeScope
+        ? "Assets actively assigned to you, their condition and warranty position."
+        : "Company assets held from the provider — tags, warranty, condition and custodian assignment.";
 
   const startView = (a) => app.openAsset(a.id);
 
@@ -513,6 +516,8 @@ export default function Assets({ platform = false }) {
         </button>
       </PageHead>
 
+      {auditorScope ? <OwnCompanyNotice company={company} /> : null}
+
       {employeeScope ? (
         <Notice tone="info">
           <b>Read-only view</b>
@@ -520,7 +525,7 @@ export default function Assets({ platform = false }) {
         </Notice>
       ) : null}
 
-      {!providerMode && !canWrite ? (
+      {!providerMode && !canWrite && !auditorScope ? (
         <Notice tone="info">
           <b>Provider-managed assets</b>
           <p>Assets are registered, edited, assigned and unassigned by your platform provider. Your company's roles can view, label, export and audit them.</p>

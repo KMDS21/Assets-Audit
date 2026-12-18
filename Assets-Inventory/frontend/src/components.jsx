@@ -24,6 +24,21 @@ export function Empty({ title, text, small = false }) {
   );
 }
 
+/* Shown to company-scoped auditors: every list they open is limited to their
+   own company, and the server rejects any cross-company filter. */
+export function OwnCompanyNotice({ company }) {
+  const name = company?.name || "your company";
+  return (
+    <div className="notice info own-company-scope" data-scope="own-company">
+      <b>Own company only — {name}</b>
+      <p>
+        Showing {name} only. You have read-only access to this company&apos;s assets, movements, reports and activity; no other company is
+        visible or accessible from this account.
+      </p>
+    </div>
+  );
+}
+
 export function Pager({ page, pages, total, noun = "record", onPage }) {
   const safePages = Math.max(1, pages || 1);
   return (

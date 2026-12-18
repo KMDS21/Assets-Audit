@@ -27,9 +27,33 @@ function platformNav(s) {
   ];
 }
 
+/* Read-only, company-scoped auditor shape: can audit and see the register /
+   ledger, but has no request, gate, case, user, role or settings permissions.
+   Permission-driven so custom read-only roles behave the same way. */
+export function isAuditorLike(s) {
+  if (!s) return false;
+  return (
+    s.can("audit_view") &&
+    s.can("assets_view_all", "movements_view_all") &&
+    !s.can(
+      "movements_request",
+      "movements_decide",
+      "movements_issue_receive",
+      "gate_scan",
+      "cases_resolve",
+      "users_manage",
+      "users_manage_auditors",
+      "roles_manage",
+      "settings_admin",
+    )
+  );
+}
+
 function tenantNav(s) {
+  const auditorLike = isAuditorLike(s);
   const hasOverview =
-    s.can(
+    !auditorLike &&
+    (s.can(
       "assets_view_all",
       "movements_view_all",
       "movements_decide",
@@ -42,17 +66,16 @@ function tenantNav(s) {
       "users_manage_auditors",
       "roles_manage",
       "settings_admin",
-    ) || s.rawHomeKind === "admin" || s.rawHomeKind === "manager" || s.rawHomeKind === "auditor";
-  const readOnlyAuditorLike =
-    s.can("audit_view") &&
-    !s.can("movements_request", "movements_decide", "movements_issue_receive", "gate_scan", "cases_resolve", "users_manage", "roles_manage", "settings_admin");
+    ) ||
+      s.rawHomeKind === "admin" ||
+      s.rawHomeKind === "manager");
   return [
     { key: "overview", label: "Overview", icon: "overview", show: hasOverview },
     {
       key: "assets",
       label: s.can("assets_view_all") ? "Assets" : "My assets",
       icon: "assets",
-      show: s.can("assets_view") && s.hasFeature("core_register"),
+      show: s.can("assets_view", "assets_view_all") && s.hasFeature("core_register"),
     },
     {
       key: "movements",
@@ -70,7 +93,7 @@ function tenantNav(s) {
       show: s.can("users_manage", "users_manage_auditors") && s.hasFeature("core_admin"),
     },
     { key: "roles", label: "Roles", icon: "roles", show: s.can("roles_manage") && s.hasFeature("core_admin") },
-    { key: "audit", label: readOnlyAuditorLike ? "Audit log" : "Audit", icon: "audit", show: s.can("audit_view") && s.hasFeature("audit") },
+    { key: "audit", label: auditorLike ? "Activity" : "Audit", icon: "audit", show: s.can("audit_view") && s.hasFeature("audit") },
     { key: "settings", label: "Settings", icon: "settings", show: s.can("settings_admin", "roles_manage") },
   ];
 }
@@ -89,13 +112,17 @@ export function extraAllowedPages(session) {
 
 /* /api/me may return a landing key such as "my-assets", "company-operations",
    "platform-command-centre", "audit-overview" or a page key directly. Normalise
-   those to SPA page keys, preferring anything that is a real nav key. */
+   those to SPA page keys, preferring anything that is a real nav key.
+   Auditors land on Assets (their read-only register). */
 export function resolveHome(session, navKeys) {
   const keys = navKeys || [];
   const raw = String(session?.home || "").trim();
   const low = raw.toLowerCase();
   if (low && keys.includes(low)) return low;
   const hit = (re) => re.test(low);
+  if (hit(/audit[-_ ]?overview|auditor|audit[-_ ]?only/)) {
+    if (keys.includes("assets")) return "assets";
+  }
   if (hit(/my[-_ ]?assets|employee/)) {
     if (keys.includes("assets")) return "assets";
     if (keys.includes("my-assets")) return "my-assets";
@@ -126,7 +153,7 @@ export function homeKind(session, rawHome) {
   const ro = session;
   if (!ro) return "admin";
   if (ro.roleKey === "employee") return "employee";
-  if (ro.roleKey === "auditor") return "auditor";
+  if (ro.roleKey === "auditor" || ro.roleKey === "company_auditor") return "auditor";
   if (ro.roleKey === "manager" || ro.roleKey === "company_manager") return "manager";
   if (ro.roleKey === "company_admin") return "admin";
   if (ro.can("users_manage", "settings_admin", "roles_manage", "movements_issue_receive", "gate_scan")) return "admin";

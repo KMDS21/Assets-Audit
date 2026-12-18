@@ -2,7 +2,7 @@
    custom roles, save bar. Tenant template only — provider keys are hidden. */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
-import { useApp } from "../context.jsx";
+import { canonicalRoleKey, useApp } from "../context.jsx";
 import { Icon, Modal, Notice, PageHead, fmtDateTime } from "../ui.jsx";
 
 /* Fallback catalogue in case the server returns a minimal list (D57–D72 tenant template). */
@@ -61,6 +61,8 @@ const DEPENDENTS = {
   movements_view_all: ["movements_issue_receive"],
 };
 
+const AUDITOR_DEFAULTS = ["assets_view", "assets_view_all", "movements_view_all", "export", "reports_view", "audit_view"];
+
 const PRESETS = {
   small_team: {
     label: "Small team",
@@ -72,7 +74,7 @@ const PRESETS = {
         "movements_issue_receive", "gate_scan", "cases_resolve", "reports_view", "audit_view",
       ],
       employee: ["assets_view", "movements_view_own", "movements_request"],
-      auditor: ["assets_view", "assets_view_all", "labels_print", "export", "movements_view_own", "movements_view_all", "reports_view", "audit_view"],
+      auditor: AUDITOR_DEFAULTS,
     },
   },
   standard: {
@@ -85,23 +87,23 @@ const PRESETS = {
         "cases_resolve", "reports_view", "audit_view",
       ],
       employee: ["assets_view", "movements_view_own", "movements_request"],
-      auditor: ["assets_view", "assets_view_all", "labels_print", "export", "movements_view_own", "movements_view_all", "reports_view", "audit_view"],
+      auditor: AUDITOR_DEFAULTS,
     },
   },
   audit_only: {
     label: "Audit only",
-    desc: "Read-only access for auditors: view, export, reports and audit",
+    desc: "Read-only own-company access for auditors: assets, movements, reports, export and activity",
     roles: {
       manager: ["assets_view", "assets_view_all", "labels_print", "export", "movements_view_own", "movements_view_all", "reports_view", "audit_view"],
       employee: ["assets_view", "movements_view_own"],
-      auditor: ["assets_view", "assets_view_all", "labels_print", "export", "movements_view_own", "movements_view_all", "reports_view", "audit_view"],
+      auditor: AUDITOR_DEFAULTS,
     },
   },
 };
 
-const ROLE_ORDER = { company_admin: 0, manager: 1, company_manager: 1, employee: 2, auditor: 3 };
+const ROLE_ORDER = { company_admin: 0, manager: 1, company_manager: 1, employee: 2, auditor: 3, company_auditor: 3 };
 
-const keyOf = (r) => String(r?.key || r?.role_key || r?.role || "").toLowerCase();
+const keyOf = (r) => canonicalRoleKey(r?.key || r?.role_key || r?.role || "");
 const permsOfRole = (r) => {
   const raw = r?.permissions || (r?.perms ? [...r.perms] : []);
   return new Set((raw || []).map((p) => (typeof p === "string" ? p : p.permission || p.key)).filter(Boolean));
@@ -388,7 +390,7 @@ export default function Roles() {
       <Notice tone="info" className="role-rules">
         <b>Built-in roles: Company admin, Manager, Employee and Auditor.</b>
         <p>
-          Assets are registered and maintained by your platform provider, so tenant roles have no create, edit, delete, import, category or location permissions. To delegate gate scans or issue/receive duties, tick <code>gate_scan</code> or <code>movements_issue_receive</code> on another role
+          Assets are registered and maintained by your platform provider, so tenant roles have no create, edit, delete, import, category or location permissions. Auditor accounts belong to this company only and are read-only: they can open Assets, Movements, Reports and Activity for this company, with no company list, switcher or cross-company access. To delegate gate scans or issue/receive duties, tick <code>gate_scan</code> or <code>movements_issue_receive</code> on another role
           {canCustom ? ', or create a custom role such as "Gate officer"' : ""}.
         </p>
       </Notice>

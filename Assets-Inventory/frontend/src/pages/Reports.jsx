@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Bars, Icon, Kpi, PageHead, Pill, StatusPill, fmtDate, fmtDateTime } from "../ui.jsx";
-import { downloadWithToast } from "../components.jsx";
+import { OwnCompanyNotice, downloadWithToast } from "../components.jsx";
 
 const num = (v) => (v === undefined || v === null || isNaN(Number(v)) ? 0 : Number(v));
 
@@ -16,7 +16,8 @@ function normalizeRows(rows) {
 }
 
 export default function Reports() {
-  const { company, can, hasFeature, version, toast } = useApp();
+  const { company, can, hasFeature, version, toast, auditorLike } = useApp();
+  const auditorScope = auditorLike;
   const [state, setState] = useState({ loading: true, error: "", data: null });
   const [exporting, setExporting] = useState(false);
 
@@ -88,6 +89,8 @@ export default function Reports() {
           </button>
         ) : null}
       </PageHead>
+
+      {auditorScope ? <OwnCompanyNotice company={company} /> : null}
 
       {state.error ? (
         <div className="panel error-panel">

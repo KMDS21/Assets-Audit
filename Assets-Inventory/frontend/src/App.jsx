@@ -67,7 +67,7 @@ function AccountModal() {
   if (!accountOpen) return null;
 
   const roleText = roleLabel || "";
-  const companyName = isPlatform ? "Platform console" : company?.name || "Company workspace";
+  const companyName = company?.name || company?.code || "—";
   const canOpenPage = isPlatform || can("settings_admin", "roles_manage");
 
   const submit = async (e) => {
@@ -144,14 +144,18 @@ function AccountModal() {
           <small>Username</small>
           <b className="mono">{me?.username || me?.email || "—"}</b>
         </div>
-        <div className="detail-item">
-          <small>Company</small>
-          <b>{companyName}</b>
-        </div>
-        <div className="detail-item">
-          <small>Company code</small>
-          <b className="mono">{isPlatform ? "PLATFORM" : company?.code || "—"}</b>
-        </div>
+        {!isPlatform ? (
+          <>
+            <div className="detail-item">
+              <small>Company</small>
+              <b>{companyName}</b>
+            </div>
+            <div className="detail-item">
+              <small>Company code</small>
+              <b className="mono">{company?.code || "—"}</b>
+            </div>
+          </>
+        ) : null}
         <div className="detail-item">
           <small>Role</small>
           <b>{roleText || "—"}</b>
@@ -204,11 +208,11 @@ function Shell() {
   const [lookupQ, setLookupQ] = useState("");
 
   const nav = getNav(session);
-  const companyName = isPlatform ? "Platform console" : company?.name || "Company workspace";
-  const companyMeta = isPlatform ? "Provider workspace" : `Code ${company?.code || "—"}`;
+  const companyName = company?.name || company?.code || "";
+  const companyMeta = `Code ${company?.code || "—"}`;
   const roleText = roleLabel || String(roleKey || "").replaceAll("_", " ").toLowerCase() || "User";
-  const pageLabel = nav.find((n) => n.key === page)?.label || "Overview";
-  const showLookup = !isPlatform && can("assets_view");
+  const pageLabel = nav.find((n) => n.key === page)?.label || nav[0]?.label || "Overview";
+  const showLookup = !isPlatform && can("assets_view", "assets_view_all");
   const mod = PAGE_MODULES[page] || PAGE_MODULES.overview;
   const [PageComp, pageProps] = mod;
 
@@ -241,13 +245,15 @@ function Shell() {
             <small>{isPlatform ? "Platform" : "Asset control"}</small>
           </div>
         </div>
-        <div className="workspace-card">
-          <span className="workspace-badge">{initials(companyName)}</span>
-          <div>
-            <b>{companyName}</b>
-            <small>{companyMeta}</small>
+        {!isPlatform ? (
+          <div className="workspace-card">
+            <span className="workspace-badge">{initials(companyName || "Company")}</span>
+            <div>
+              <b>{companyName || "Company workspace"}</b>
+              <small>{companyMeta}</small>
+            </div>
           </div>
-        </div>
+        ) : null}
         <nav className="nav" id="nav" aria-label="Sections">
           {nav.map((n) => (
             <button
@@ -283,8 +289,12 @@ function Shell() {
             <Icon name="menu" size={20} />
           </button>
           <div className="crumb">
-            <span>{companyName}</span>
-            <Icon name="chevron" size={12} />
+            {!isPlatform ? (
+              <>
+                <span>{companyName || "Company workspace"}</span>
+                <Icon name="chevron" size={12} />
+              </>
+            ) : null}
             <b>{pageLabel}</b>
           </div>
           {showLookup ? (
@@ -305,7 +315,7 @@ function Shell() {
             <span className="top-spacer" />
           )}
           <div className="top-actions">
-            <span className="pill blue top-company-chip">{companyName}</span>
+            {!isPlatform && companyName ? <span className="pill blue top-company-chip">{companyName}</span> : null}
             <span className="pill gray top-role-chip">{roleText}</span>
             <button
               type="button"

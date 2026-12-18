@@ -2,7 +2,7 @@
    Categories, Tag template (live preview), Users, Assets. */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, qs } from "../api.js";
-import { useApp } from "../context.jsx";
+import { canonicalRoleKey, useApp } from "../context.jsx";
 import { ConditionPill, Icon, Kpi, LifecyclePill, Modal, Notice, Pill, fmtDate, fmtDateTime } from "../ui.jsx";
 import { CredentialsModal, Empty, Pager, Qty } from "../components.jsx";
 import {
@@ -25,7 +25,8 @@ const TENANT_ROLES = [
 ];
 const PROVIDER_ROLE_KEYS = new Set(["super_admin", "platform_manager", "platform_owner", "platform_admin"]);
 const roleKeyOf = (r) => String(r?.key || r?.role_key || r?.role || "").toLowerCase();
-const roleNameOf = (r) => r?.name || r?.role_name || roleKeyOf(r).replaceAll("_", " ");
+const canonRoleKeyOf = (r) => canonicalRoleKey(r?.key || r?.role_key || r?.role || "");
+const roleNameOf = (r) => r?.name || r?.role_name || (canonRoleKeyOf(r) === "auditor" ? "Auditor" : roleKeyOf(r).replaceAll("_", " "));
 
 function activeOf(u) {
   return u?.active === undefined || u?.active === null ? true : Boolean(Number(u.active) || u.active === true);
@@ -764,11 +765,13 @@ export function CompanyUsersTab({ company, users, locations, onReload }) {
       .then((r) => {
         if (cancelled) return;
         const list = asArray(r)
-          .map((x) => ({ id: x.id, key: roleKeyOf(x), name: roleNameOf(x) }))
+          .map((x) => ({ id: x.id, key: canonRoleKeyOf(x), rawKey: roleKeyOf(x), name: roleNameOf(x) }))
           .filter((x) => x.key && !PROVIDER_ROLE_KEYS.has(x.key) && !x.key.startsWith("platform_"));
         if (list.length) {
-          const merged = [...list];
-          for (const t of TENANT_ROLES) if (!merged.some((m) => m.key === t.key)) merged.push(t);
+          const merged = list.filter((x, idx) => list.findIndex((y) => canonRoleKeyOf(y) === canonicalRoleKey(x.key)) === idx);
+          for (const t of TENANT_ROLES) {
+            if (!merged.some((m) => canonRoleKeyOf(m) === canonicalRoleKey(t.key))) merged.push(t);
+          }
           setRoles(merged);
         }
       })
@@ -786,8 +789,11 @@ export function CompanyUsersTab({ company, users, locations, onReload }) {
   const roleOptions = useMemo(() => {
     const list = [...roles];
     if (modal?.editing && modal.user) {
-      const key = String(modal.user.role_key || modal.user.role || "").toLowerCase();
-      if (key && !list.some((r) => roleKeyOf(r) === key)) list.unshift({ id: modal.user.role_id, key, name: modal.user.role_name || key.replaceAll("_", " ") });
+      const rawKey = String(modal.user.role_key || modal.user.role || "").toLowerCase();
+      const key = canonicalRoleKey(rawKey);
+      if (key && !list.some((r) => canonRoleKeyOf(r) === key)) {
+        list.unshift({ id: modal.user.role_id, key, rawKey, name: modal.user.role_name || (key === "auditor" ? "Auditor" : key.replaceAll("_", " ")) });
+      }
     }
     return list;
   }, [roles, modal]);
@@ -796,7 +802,7 @@ export function CompanyUsersTab({ company, users, locations, onReload }) {
     const editing = Boolean(user && user.id);
     const u = user || {};
     const currentKey = String(u.role_key || u.role || "").toLowerCase();
-    const defaultKey = editing ? currentKey : admin ? "company_admin" : "employee";
+    const defaultKey = canonicalRoleKey(editing ? currentKey : admin ? "company_admin" : "employee");
     setModal({
       editing,
       admin,
@@ -827,8 +833,9 @@ export function CompanyUsersTab({ company, users, locations, onReload }) {
     setModal((m) => ({ ...m, busy: true, error: "" }));
     try {
       if (modal.editing) {
-        const matched = roles.find((r) => roleKeyOf(r) === v.role_key);
-        const payload = { name, role_key: v.role_key, role: v.role_key, branch_id: v.branch_id ? Number(v.branch_id) : null };
+        const matched = roles.find((r) => canonRoleKeyOf(r) === canonicalRoleKey(v.role_key));
+        const sendKey = matched?.rawKey || canonicalRoleKey(v.role_key);
+        const payload = { name, role_key: sendKey, role: sendKey, branch_id: v.branch_id ? Number(v.branch_id) : null };
         if (v.email.trim()) payload.email = v.email.trim();
         if (matched?.id) payload.role_id = matched.id;
         await api(`/platform/users/${modal.user.id}`, { method: "PATCH", body: payload });
@@ -852,12 +859,13 @@ export function CompanyUsersTab({ company, users, locations, onReload }) {
         }
         reload();
       } else {
-        const matched = roles.find((r) => roleKeyOf(r) === v.role_key);
+        const matched = roles.find((r) => canonRoleKeyOf(r) === canonicalRoleKey(v.role_key));
+        const sendKey = matched?.rawKey || canonicalRoleKey(v.role_key);
         const payload = {
           name,
           username,
-          role_key: v.role_key,
-          role: v.role_key,
+          role_key: sendKey,
+          role: sendKey,
           branch_id: v.branch_id ? Number(v.branch_id) : null,
         };
         if (v.email.trim()) payload.email = v.email.trim();
