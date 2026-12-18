@@ -118,44 +118,70 @@ export function authRouter(): Router {
     ah(async (req, res) => {
       const config = loadConfig();
       const input = body(loginSchema, req);
-      const rawCode = input.companyCode.trim();
+      const usernameLower = input.username.trim().toLowerCase();
+      const rawCode = (input.companyCode || "").trim();
+      const hasCode = rawCode.length > 0;
       const isPlatform = rawCode.toUpperCase() === "PLATFORM";
       const prefix = isPlatform ? "PLATFORM" : rawCode.toUpperCase();
-      const loginKey = `${prefix}:${input.username.trim().toLowerCase()}`;
-      const key = throttleKey(req, loginKey);
+      const throttleIdentity = hasCode ? `${prefix}:${usernameLower}` : `*:${usernameLower}`;
+      const key = throttleKey(req, throttleIdentity);
       checkThrottle(key);
 
+      let ambiguous = false;
       const user = await withSystemDb(async (tx) => {
-        if (!isPlatform) {
-          const company = await tx.company.findFirst({
-            where: { code: { equals: rawCode, mode: "insensitive" } },
+        if (hasCode) {
+          if (!isPlatform) {
+            const company = await tx.company.findFirst({
+              where: { code: { equals: rawCode, mode: "insensitive" } },
+            });
+            if (!company) return null;
+          }
+          return tx.user.findUnique({
+            where: { loginKey: `${prefix}:${usernameLower}` },
+            include: { role: true, company: true },
           });
-          if (!company) return null;
         }
-        return tx.user.findUnique({
-          where: { loginKey },
+        // No company code: usernames are unique in the common case. If two companies
+        // share the same username, ask for the company code rather than guessing.
+        const matches = await tx.user.findMany({
+          where: { username: usernameLower },
           include: { role: true, company: true },
+          take: 2,
         });
+        if (matches.length > 1) {
+          ambiguous = true;
+          return null;
+        }
+        return matches[0] ?? null;
       });
 
+      if (ambiguous) {
+        throw new AppError(
+          "This username is used in more than one company. Please enter your company code.",
+          400,
+          "COMPANY_CODE_REQUIRED",
+        );
+      }
       if (!user) {
         failThrottle(key);
-        throw unauthorized("Invalid company code, username or password.", "INVALID_CREDENTIALS");
+        throw unauthorized("Invalid username or password.", "INVALID_CREDENTIALS");
       }
       await assertAccountUsable(user, user.company);
       const ok = await verifyPassword(user.passwordHash, input.password);
       if (!ok) {
         failThrottle(key);
-        throw unauthorized("Invalid company code, username or password.", "INVALID_CREDENTIALS");
+        throw unauthorized("Invalid username or password.", "INVALID_CREDENTIALS");
       }
       failures.delete(key);
 
-      // Provider accounts must use PLATFORM and company accounts must use their company code.
-      if (isPlatform && user.userType !== "PROVIDER") {
-        throw unauthorized("Invalid company code, username or password.", "INVALID_CREDENTIALS");
-      }
-      if (!isPlatform && user.userType !== "COMPANY") {
-        throw unauthorized("Invalid company code, username or password.", "INVALID_CREDENTIALS");
+      // When a company code is supplied, enforce that the account type matches it.
+      if (hasCode) {
+        if (isPlatform && user.userType !== "PROVIDER") {
+          throw unauthorized("Invalid username or password.", "INVALID_CREDENTIALS");
+        }
+        if (!isPlatform && user.userType !== "COMPANY") {
+          throw unauthorized("Invalid username or password.", "INVALID_CREDENTIALS");
+        }
       }
 
       const familyId = crypto.randomUUID();

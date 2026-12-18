@@ -94,6 +94,13 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     expectErrorFormat(wrong.body, "INVALID_CREDENTIALS");
     assert.equal(typeof wrong.body.request_id, "string");
 
+    // Username + password is enough when the username is unique; company code is optional.
+    const noCode = await request(app)
+      .post("/api/v1/auth/login")
+      .send({ username: superUsername, password: superPassword });
+    assert.equal(noCode.status, 200, JSON.stringify(noCode.body));
+    assert.ok(noCode.body.access_token);
+
     state.super = await login(app, "PLATFORM", superUsername, superPassword);
     assert.ok(state.super.token);
     assert.ok(state.super.cookie);

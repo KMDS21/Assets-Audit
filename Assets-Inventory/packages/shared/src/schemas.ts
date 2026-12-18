@@ -40,7 +40,9 @@ export const paginationSchema = z.object({
 });
 
 export const loginSchema = z.object({
-  companyCode: z.string().trim().min(1, "Company code is required.").max(40),
+  // Optional: most accounts can sign in with username + password only. If the same
+  // username exists in more than one company, the caller must supply the company code.
+  companyCode: z.preprocess(emptyToUndefined, z.string().trim().max(40).optional()),
   username: z.string().trim().min(1, "Username is required.").max(80),
   password: z.string().min(1, "Password is required.").max(200),
 });
