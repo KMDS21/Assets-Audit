@@ -217,8 +217,12 @@ export function companiesRouter(): Router {
         await createCompanyRoles(tx, company.id);
         await createCompanyFeatures(tx, company.id);
         if (providerManagerId) {
+          const existingPrimary = await tx.managerAssignment.findFirst({
+            where: { userId: providerManagerId, isPrimary: true },
+            select: { companyId: true },
+          });
           await tx.managerAssignment.create({
-            data: { userId: providerManagerId, companyId: company.id, isPrimary: true },
+            data: { userId: providerManagerId, companyId: company.id, isPrimary: !existingPrimary },
           });
         }
         await writeAudit(tx, {
