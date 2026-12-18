@@ -45,7 +45,7 @@ import {
   serializeLocation,
   serializeRole,
 } from "../lib/serializers.ts";
-import { requireAuth, requirePermission, requirePlatform } from "../middleware/auth.ts";
+import { requireAuth, requirePermission, requirePlatform, requireSuperAdmin } from "../middleware/auth.ts";
 import { z } from "zod";
 
 const companyListQuery = z.object({
@@ -142,7 +142,7 @@ export function companiesRouter(): Router {
       const q = query(companyListQuery, req);
       const data = await withScopedDb(actor, async (tx) => {
         const ids = await accessibleCompanyIds(tx, actor);
-        const where: Prisma.CompanyWhereInput = { id: { in: ids } };
+        const where: Prisma.CompanyWhereInput = { id: { in: ids }, deletedAt: null };
         if (q.status) where.status = q.status;
         if (q.q) {
           where.OR = [
@@ -196,7 +196,7 @@ export function companiesRouter(): Router {
           providerManagerId = actor.userId;
         } else if (input.managerId) {
           const manager = await tx.user.findUnique({ where: { id: input.managerId }, include: { role: true } });
-          if (!manager || manager.userType !== "PROVIDER" || manager.role.key !== "PROVIDER_MANAGER") {
+          if (!manager || manager.deletedAt || manager.userType !== "PROVIDER" || manager.role.key !== "PROVIDER_MANAGER") {
             throw badRequest("The selected provider manager was not found.", "MANAGER_NOT_FOUND");
           }
           providerManagerId = manager.id;
@@ -347,6 +347,44 @@ export function companiesRouter(): Router {
         return serializeCompany(updated);
       });
       res.json(result);
+    }),
+  );
+
+  router.delete(
+    "/companies/:companyId",
+    requirePlatform,
+    requireSuperAdmin,
+    requirePermission("companies_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const now = new Date();
+        await tx.company.update({
+          where: { id: company.id },
+          data: { deletedAt: now, status: "ARCHIVED" },
+        });
+        const users = await tx.user.findMany({ where: { companyId: company.id }, select: { id: true } });
+        if (users.length) {
+          await tx.refreshToken.updateMany({
+            where: { userId: { in: users.map((u) => u.id) }, revokedAt: null },
+            data: { revokedAt: now },
+          });
+        }
+        await tx.managerAssignment.deleteMany({ where: { companyId: company.id } });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "company_deleted",
+          entityType: "company",
+          entityId: company.id,
+          entityLabel: company.code,
+          summary: `Deleted company ${company.name}`,
+          details: { code: company.code, previousStatus: company.status },
+        });
+      });
+      res.status(204).send();
     }),
   );
 

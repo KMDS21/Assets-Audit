@@ -732,6 +732,60 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     assert.equal(await prisma.auditLog.count(), 0);
   });
 
+  await t.test("soft delete provider manager and company", async () => {
+    // Provider manager delete: super admin only, hidden from lists, login blocked.
+    const pmUsername = `del${suffix.toLowerCase()}`;
+    const createdPm = await auth(request(app).post("/api/v1/provider/managers"), state.super!.token).send({
+      name: "Delete Me Manager",
+      username: pmUsername,
+    });
+    assert.equal(createdPm.status, 201, JSON.stringify(createdPm.body));
+    const pmId = createdPm.body.id as string;
+
+    const pmForbidden = await auth(request(app).delete(`/api/v1/provider/managers/${pmId}`), state.manager!.token);
+    assert.equal(pmForbidden.status, 403);
+
+    const pmDeleted = await auth(request(app).delete(`/api/v1/provider/managers/${pmId}`), state.super!.token);
+    assert.equal(pmDeleted.status, 204);
+
+    const pmList = await auth(request(app).get("/api/v1/provider/managers"), state.super!.token);
+    assert.equal(pmList.status, 200);
+    assert.ok(!(pmList.body.items as Json[]).some((item) => item.id === pmId));
+
+    const pmLogin = await request(app).post("/api/v1/auth/login").send({
+      companyCode: "PLATFORM",
+      username: pmUsername,
+      password: "irrelevant",
+    });
+    assert.equal(pmLogin.status, 401);
+    expectErrorFormat(pmLogin.body, "ACCOUNT_DISABLED");
+
+    const pmDeletedAgain = await auth(request(app).delete(`/api/v1/provider/managers/${pmId}`), state.super!.token);
+    assert.equal(pmDeletedAgain.status, 404);
+
+    // Company delete: super admin only, hidden from lists and inaccessible afterwards.
+    const tempCompany = await createCompany(state.super!.token, `Z${suffix}`, "Delete Me Company");
+    const companyForbidden = await auth(
+      request(app).delete(`/api/v1/companies/${tempCompany.id}`),
+      state.manager!.token,
+    );
+    assert.equal(companyForbidden.status, 403);
+
+    const companyDeleted = await auth(request(app).delete(`/api/v1/companies/${tempCompany.id}`), state.super!.token);
+    assert.equal(companyDeleted.status, 204);
+
+    const companyList = await auth(request(app).get("/api/v1/companies"), state.super!.token);
+    assert.equal(companyList.status, 200);
+    assert.ok(!(companyList.body.items as Json[]).some((item) => item.id === tempCompany.id));
+
+    const companyAfter = await auth(request(app).get(`/api/v1/companies/${tempCompany.id}`), state.super!.token);
+    assert.equal(companyAfter.status, 404);
+    expectErrorFormat(companyAfter.body);
+
+    const companyDeletedAgain = await auth(request(app).delete(`/api/v1/companies/${tempCompany.id}`), state.super!.token);
+    assert.equal(companyDeletedAgain.status, 404);
+  });
+
   await t.test("cleanup connections", async () => {
     await disconnectPrisma();
   });

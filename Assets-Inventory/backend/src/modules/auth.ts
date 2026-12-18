@@ -95,11 +95,14 @@ async function issueRefreshRecord(
 }
 
 async function assertAccountUsable(
-  user: { isActive: boolean; company: Company | null },
+  user: { isActive: boolean; deletedAt?: Date | null; company: Company | null },
   company: Company | null,
 ) {
-  if (!user.isActive) throw unauthorized("This account has been deactivated.", "ACCOUNT_DISABLED");
+  if (!user.isActive || user.deletedAt) throw unauthorized("This account has been deactivated.", "ACCOUNT_DISABLED");
   if (company) {
+    if (company.deletedAt) {
+      throw new AppError("This company account has been deleted. Contact the platform team.", 403, "COMPANY_DELETED");
+    }
     if (company.status === "SUSPENDED") {
       throw new AppError("This company account is suspended. Contact the platform team.", 403, "COMPANY_SUSPENDED");
     }
@@ -132,7 +135,7 @@ export function authRouter(): Router {
         if (hasCode) {
           if (!isPlatform) {
             const company = await tx.company.findFirst({
-              where: { code: { equals: rawCode, mode: "insensitive" } },
+              where: { code: { equals: rawCode, mode: "insensitive" }, deletedAt: null },
             });
             if (!company) return null;
           }
@@ -144,7 +147,7 @@ export function authRouter(): Router {
         // No company code: usernames are unique in the common case. If two companies
         // share the same username, ask for the company code rather than guessing.
         const matches = await tx.user.findMany({
-          where: { username: usernameLower },
+          where: { username: usernameLower, deletedAt: null },
           include: { role: true, company: true },
           take: 2,
         });

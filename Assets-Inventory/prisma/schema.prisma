@@ -56,6 +56,7 @@ model Company {
   maxAssets          Int           @default(500)
   maxLocations       Int           @default(5)
   providerContact    String?
+  deletedAt          DateTime?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
@@ -71,6 +72,7 @@ model Company {
   movements          AssetMovement[]     @relation("MovementCompany")
   conditionLogs      AssetConditionLog[]
 
+  @@index([deletedAt])
   @@map("companies")
 }
 
@@ -87,6 +89,7 @@ model User {
   isActive           Boolean    @default(true)
   mustChangePassword Boolean    @default(false)
   lastLoginAt        DateTime?
+  deletedAt          DateTime?
   createdAt          DateTime   @default(now())
   updatedAt          DateTime   @updatedAt
 
@@ -103,6 +106,7 @@ model User {
 
   @@index([companyId])
   @@index([roleId])
+  @@index([deletedAt])
   @@map("users")
 }
 

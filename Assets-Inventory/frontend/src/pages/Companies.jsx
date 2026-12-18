@@ -247,7 +247,7 @@ function StatusModal({ company, onClose, onSaved }) {
 }
 
 export default function Companies() {
-  const { can, selectCompany, isPlatform, companies: sessionCompanies } = useApp();
+  const { can, selectCompany, isPlatform, companies: sessionCompanies, session, confirm, toast, reloadSession, clearCompany, activeCompany } = useApp();
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
@@ -275,6 +275,27 @@ export default function Companies() {
     setEditing(null);
     setFormOpen(true);
   };
+
+  const removeCompany = async (c) => {
+    const ok = await confirm({
+      title: `Delete ${c.code}?`,
+      message: `Deleting ${c.name} hides it from the platform and signs out all of its accounts. Company records and history are kept.`,
+      danger: true,
+      confirmText: "Delete company",
+    });
+    if (!ok) return;
+    try {
+      await api(`/companies/${c.id}`, { method: "DELETE" });
+      toast("Company deleted");
+      if (activeCompany?.id === c.id) clearCompany();
+      list.reload();
+      await reloadSession();
+    } catch (err) {
+      toast(err?.message || "The company could not be deleted.", "error");
+    }
+  };
+
+  const isSuperAdmin = session?.roleKey === "SUPER_ADMIN";
 
   return (
     <>
@@ -337,6 +358,7 @@ export default function Companies() {
                         <button type="button" className="btn sm primary" onClick={() => selectCompany(c.id)}>Open</button>
                         {can("companies_manage") ? <button type="button" className="btn sm subtle" onClick={() => { setEditing(c); setFormOpen(true); }}>Edit</button> : null}
                         {can("companies_manage") ? <button type="button" className="btn sm ghost" onClick={() => setStatusCompany(c)}>Status</button> : null}
+                        {isSuperAdmin ? <button type="button" className="btn sm danger ghost" onClick={() => removeCompany(c)}>Delete</button> : null}
                       </div>
                     </td>
                   </tr>

@@ -210,7 +210,7 @@ function AssignCompanies({ manager, companies, onClose, onSaved }) {
 }
 
 export default function ProviderTeam() {
-  const { companies, toast } = useApp();
+  const { companies, toast, confirm } = useApp();
   const list = useApi(() => api("/provider/managers"), []);
   const [createOpen, setCreateOpen] = useState(false);
   const [credentials, setCredentials] = useState(null);
@@ -218,6 +218,23 @@ export default function ProviderTeam() {
   const [assigning, setAssigning] = useState(null);
 
   const managers = list.data?.items || [];
+
+  const removeManager = async (m) => {
+    const ok = await confirm({
+      title: `Delete ${m.username}?`,
+      message: `Deleting ${m.name} deactivates the account, signs them out and removes their company assignments. Audit history stays available.`,
+      danger: true,
+      confirmText: "Delete manager",
+    });
+    if (!ok) return;
+    try {
+      await api(`/provider/managers/${m.id}`, { method: "DELETE" });
+      toast("Provider manager deleted");
+      list.reload();
+    } catch (err) {
+      toast(err?.message || "The manager could not be deleted.", "error");
+    }
+  };
 
   return (
     <>
@@ -268,6 +285,7 @@ export default function ProviderTeam() {
                       <div className="toolbar-inline table-actions">
                         <button type="button" className="btn sm subtle" onClick={() => setAssigning(m)}>Companies</button>
                         <button type="button" className="btn sm ghost" onClick={() => setEditing(m)}>Edit</button>
+                        <button type="button" className="btn sm danger ghost" onClick={() => removeManager(m)}>Delete</button>
                       </div>
                     </td>
                   </tr>

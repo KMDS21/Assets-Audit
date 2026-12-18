@@ -19,7 +19,7 @@ export function platformRouter(): Router {
       const actor = req.actor!;
       const overview = await withScopedDb(actor, async (tx) => {
         const [companies, users, holders, activeAssets, locations, providerManagers] = await Promise.all([
-          tx.company.findMany({ orderBy: { name: "asc" } }),
+          tx.company.findMany({ where: { deletedAt: null }, orderBy: { name: "asc" } }),
           tx.user.count({ where: { userType: "COMPANY" } }),
           tx.holder.count(),
           tx.asset.findMany({
@@ -27,7 +27,7 @@ export function platformRouter(): Router {
             select: { companyId: true, hasWarranty: true, warrantyEnd: true },
           }),
           tx.location.count(),
-          tx.user.count({ where: { userType: "PROVIDER", role: { key: "PROVIDER_MANAGER" } } }),
+          tx.user.count({ where: { userType: "PROVIDER", role: { key: "PROVIDER_MANAGER" }, deletedAt: null } }),
         ]);
 
         const countsByCompany = new Map<
