@@ -69,12 +69,28 @@ async function ensureGlobalRole(
 async function ensureSuperAdmin(tx: Db, roleId: string) {
   const username = (process.env.SEED_SUPER_ADMIN_USERNAME || "superadmin").trim().toLowerCase();
   const loginKey = `PLATFORM:${username}`;
+  const fromEnv = process.env.SEED_SUPER_ADMIN_PASSWORD || "";
+  // An explicit operator-chosen seed password is used as-is (min 8 chars);
+  // otherwise a one-time temporary password forces a change at first sign-in.
+  const hasEnvPassword = fromEnv.length >= 8;
+  const name = process.env.SEED_SUPER_ADMIN_NAME || "Platform Super Admin";
   const existing = await tx.user.findUnique({ where: { loginKey } });
   if (existing) {
-    return { created: false, username, password: null as string | null };
+    if (hasEnvPassword) {
+      await tx.user.update({
+        where: { id: existing.id },
+        data: {
+          passwordHash: await hashPassword(fromEnv),
+          mustChangePassword: false,
+          isActive: true,
+          name,
+        },
+      });
+      return { created: false, updated: true, username, password: null as string | null, usedEnvPassword: true };
+    }
+    return { created: false, updated: false, username, password: null as string | null, usedEnvPassword: false };
   }
-  const fromEnv = process.env.SEED_SUPER_ADMIN_PASSWORD;
-  const password = fromEnv && fromEnv.length >= 10 ? fromEnv : generateTempPassword(18);
+  const password = hasEnvPassword ? fromEnv : generateTempPassword(18);
   await tx.user.create({
     data: {
       companyId: null,
@@ -82,14 +98,14 @@ async function ensureSuperAdmin(tx: Db, roleId: string) {
       userType: "PROVIDER",
       loginKey,
       username,
-      name: process.env.SEED_SUPER_ADMIN_NAME || "Platform Super Admin",
+      name,
       email: process.env.SEED_SUPER_ADMIN_EMAIL || null,
       passwordHash: await hashPassword(password),
       isActive: true,
-      mustChangePassword: true,
+      mustChangePassword: !hasEnvPassword,
     },
   });
-  return { created: true, username, password };
+  return { created: true, updated: false, username, password, usedEnvPassword: hasEnvPassword };
 }
 
 async function ensureCompanyRoles(tx: Db, companyId: string) {
@@ -247,11 +263,13 @@ async function main() {
   console.log("Seed complete.");
   console.log(`Reference data: ${output.counts.permissions} permissions, ${output.counts.features} features, 4 role templates.`);
   if (output.superAdmin.created) {
-    console.log("Super admin created (temporary password shown once):");
+    console.log(output.superAdmin.usedEnvPassword ? "Super admin created with SEED_SUPER_ADMIN_PASSWORD:" : "Super admin created (temporary password shown once):");
     console.log(`  company code: PLATFORM`);
     console.log(`  username:     ${output.superAdmin.username}`);
-    console.log(`  password:     ${output.superAdmin.password}`);
-    console.log("  You will be asked to change the password at first sign-in.");
+    if (output.superAdmin.password) console.log(`  password:     ${output.superAdmin.password}`);
+    if (!output.superAdmin.usedEnvPassword) console.log("  You will be asked to change the password at first sign-in.");
+  } else if (output.superAdmin.updated) {
+    console.log(`Super admin "${output.superAdmin.username}" already exists; password updated from SEED_SUPER_ADMIN_PASSWORD.`);
   } else {
     console.log(`Super admin "${output.superAdmin.username}" already exists; password unchanged.`);
   }
