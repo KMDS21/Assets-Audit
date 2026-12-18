@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+
+# Runtime data & SQLite databases
+data/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+db/backups/*.db
+db/*.db
+
+# Secrets & generated credentials
+.env
+.env.*
+!.env.example
+*.pem
+.jwt_secret
+initial-admin-password.txt
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Tooling scratch
+.taste-skill/
+coverage/
+.tmp/
+
+# Local notes and planning docs
+*.md

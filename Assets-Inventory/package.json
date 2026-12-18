@@ -1,0 +1,29 @@
+{
+  "name": "assetflow-inventory",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AssetFlow provider-managed multi-company asset platform (React SPA + Node.js/Express + SQLite)",
+  "scripts": {
+    "build": "vite build --config frontend/vite.config.js",
+    "dev:web": "vite --config frontend/vite.config.js",
+    "start": "node backend/server.js",
+    "dev:api": "node backend/server.js",
+    "migrate": "node db/migrate.js",
+    "seed:demo": "node db/seed-demo.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "express": "^4.21.2",
+    "multer": "^2.0.2",
+    "pdfkit": "^0.17.2",
+    "qrcode": "^1.5.4",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^5.1.1",
+    "vite": "^7.2.2"
+  }
+}
