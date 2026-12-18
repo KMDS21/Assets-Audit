@@ -5,7 +5,7 @@
   "type": "module",
   "description": "AssetFlow — provider-managed multi-company asset platform (Blueprint v3 API: Express + TypeScript + Prisma + PostgreSQL)",
   "scripts": {
-    "dev": "tsx watch backend/src/server.ts",
+    "dev": "node scripts/dev.mjs",
     "dev:api": "tsx watch backend/src/server.ts",
     "dev:web": "vite --config frontend/vite.config.js",
     "start": "tsx backend/src/server.ts",
