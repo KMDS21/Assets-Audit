@@ -21,9 +21,9 @@ import { labelsRouter, qrPublicRouter } from "./modules/labels.ts";
 import { importExportRouter } from "./modules/import-export.ts";
 import { assetsRouter } from "./modules/assets.ts";
 import { movementsRouter } from "./modules/movements.ts";
-import { reportsRouter } from "./modules/reports.ts";
+import { reportsRouter } from "./routes/reports.ts";
 import { auditRouter } from "./modules/audit.ts";
-import { platformRouter } from "./modules/platform.ts";
+import { platformRouter } from "./routes/platform.ts";
 import { ah } from "./lib/http.ts";
 
 export function createApp(): Express {

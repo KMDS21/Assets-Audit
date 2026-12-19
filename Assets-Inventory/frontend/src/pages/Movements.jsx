@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, Modal, PageHead, fmtDateTime, humanize } from "../ui.jsx";
-import { DownloadButton, EmptyPanel, ErrorPanel, LoadingPanel, MovementPill, Pager, useApi } from "../backend-ui.jsx";
+import { DownloadButton, EmptyPanel, ErrorPanel, LoadingPanel, MovementPill, Pager, RefreshIndicator, SearchClear, useApi, useDebouncedValue } from "../backend-ui.jsx";
 
 const MOVEMENT_TYPES = ["REGISTERED", "LOCATION_TRANSFER", "ASSIGNED", "UNASSIGNED"];
 
 function MovementDetail({ id, onClose }) {
   const { navigate, activeCompany, isPlatform } = useApp();
-  const detail = useApi(() => api(`/movements/${id}`), [id]);
+  const detail = useApi((signal) => api(`/movements/${id}`, { signal }), [id]);
   const m = detail.data;
   return (
     <Modal
@@ -25,7 +25,7 @@ function MovementDetail({ id, onClose }) {
         </>
       }
     >
-      {detail.loading && !m ? <LoadingPanel label="Loading movement…" /> : detail.error ? <ErrorPanel error={detail.error} onRetry={detail.reload} /> : m ? (
+      {detail.loading && !m ? <LoadingPanel label="Loading movement…" /> : detail.error && !m ? <ErrorPanel error={detail.error} onRetry={detail.reload} /> : m ? (
         <div className="form-stack">
           <div className="detail-grid two">
             <div className="detail-item"><small>Type</small><b><MovementPill value={m.type} label={m.typeLabel} /></b></div>
@@ -69,9 +69,13 @@ export default function Movements() {
     setPage(1);
   }, [companyId]);
 
+  const debouncedQ = useDebouncedValue(filters.q, 300);
   const list = useApi(
-    () => (companyId ? api(`/companies/${companyId}/movements${qs({ ...filters, page, pageSize: 20 })}`) : Promise.resolve({ items: [], total: 0, totalPages: 1 })),
-    [companyId, filters.q, filters.type, filters.from, filters.to, page],
+    (signal) =>
+      companyId
+        ? api(`/companies/${companyId}/movements${qs({ ...filters, q: debouncedQ, page, pageSize: 20 })}`, { signal })
+        : Promise.resolve({ items: [], total: 0, totalPages: 1 }),
+    [companyId, debouncedQ, filters.type, filters.from, filters.to, page],
   );
 
   if (!companyId) {
@@ -86,6 +90,7 @@ export default function Movements() {
   const items = list.data?.items || [];
   const total = list.data?.total || 0;
   const pages = list.data?.totalPages || 1;
+  const hasListData = Boolean(list.data);
   const set = (key) => (e) => {
     setFilters((f) => ({ ...f, [key]: e.target.value }));
     setPage(1);
@@ -100,9 +105,10 @@ export default function Movements() {
 
       <section className="panel filter-panel">
         <div className="filter-bar">
-          <label className="search-input grow">
+          <label className={`search-input grow ${filters.q ? "has-clear" : ""}`}>
             <span><Icon name="search" size={15} /></span>
             <input value={filters.q} onChange={set("q")} placeholder="Search asset, holder or reason" aria-label="Search movements" />
+            <SearchClear value={filters.q} onClear={() => { setFilters((f) => ({ ...f, q: "" })); setPage(1); }} />
           </label>
           <select className="select" value={filters.type} onChange={set("type")} aria-label="Movement type">
             <option value="">All types</option>
@@ -120,9 +126,10 @@ export default function Movements() {
             <p>{total} movement{total === 1 ? "" : "s"} · newest first</p>
           </div>
         </div>
-        {list.loading ? <LoadingPanel label="Loading movements…" /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+        {list.loading && !hasListData ? <LoadingPanel label="Loading movements…" /> : list.error && !hasListData ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
           <>
-            <div className="table-wrap">
+            <RefreshIndicator loading={list.loading} error={list.error} onRetry={list.reload} />
+            <div className={`table-wrap ${list.loading ? "is-refreshing" : ""}`}>
               <table className="data">
                 <thead>
                   <tr>

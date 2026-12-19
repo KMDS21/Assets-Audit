@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, PageHead, fmtDateTime, humanize } from "../ui.jsx";
-import { EmptyPanel, ErrorPanel, LoadingPanel, Pager, RolePill, useApi } from "../backend-ui.jsx";
+import { EmptyPanel, ErrorPanel, LoadingPanel, Pager, RefreshIndicator, RolePill, SearchClear, useApi, useDebouncedValue } from "../backend-ui.jsx";
 
 export default function Activity({ platform = false }) {
   const { activeCompany, isPlatform, can } = useApp();
@@ -15,9 +15,16 @@ export default function Activity({ platform = false }) {
   const [page, setPage] = useState(1);
 
   const scoped = !platform && isPlatform && companyId;
+  const debouncedQ = useDebouncedValue(q, 300);
+  const debouncedAction = useDebouncedValue(action, 300);
+  const debouncedEntityType = useDebouncedValue(entityType, 300);
   const list = useApi(
-    () => api(`/audit${qs({ ...(scoped ? { companyId } : {}), q, action, entityType, from, to, page, pageSize: 25 })}`),
-    [companyId, platform, q, action, entityType, from, to, page],
+    (signal) =>
+      api(
+        `/audit${qs({ ...(scoped ? { companyId } : {}), q: debouncedQ, action: debouncedAction, entityType: debouncedEntityType, from, to, page, pageSize: 25 })}`,
+        { signal },
+      ),
+    [companyId, platform, debouncedQ, debouncedAction, debouncedEntityType, from, to, page],
   );
 
   if (!platform && !companyId && !isPlatform) {
@@ -27,6 +34,7 @@ export default function Activity({ platform = false }) {
   const items = list.data?.items || [];
   const total = list.data?.total || 0;
   const pages = list.data?.totalPages || 1;
+  const hasListData = Boolean(list.data);
   const title = platform ? "Platform activity" : "Activity";
 
   return (
@@ -37,9 +45,10 @@ export default function Activity({ platform = false }) {
       />
       <section className="panel filter-panel">
         <div className="filter-bar">
-          <label className="search-input grow">
+          <label className={`search-input grow ${q ? "has-clear" : ""}`}>
             <span><Icon name="search" size={15} /></span>
             <input value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Search actor, action, entity or summary" aria-label="Search activity" />
+            <SearchClear value={q} onClear={() => { setQ(""); setPage(1); }} />
           </label>
           <input className="input" value={action} onChange={(e) => { setAction(e.target.value); setPage(1); }} placeholder="Action contains…" aria-label="Action filter" />
           <input className="input" value={entityType} onChange={(e) => { setEntityType(e.target.value); setPage(1); }} placeholder="Entity type" aria-label="Entity filter" />
@@ -50,9 +59,10 @@ export default function Activity({ platform = false }) {
 
       <section className="panel">
         <div className="panel-head"><div><h3>Audit log</h3><p>{total} event{total === 1 ? "" : "s"} · append-only</p></div></div>
-        {list.loading ? <LoadingPanel label="Loading activity…" /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+        {list.loading && !hasListData ? <LoadingPanel label="Loading activity…" /> : list.error && !hasListData ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
           <>
-            <div className="table-wrap">
+            <RefreshIndicator loading={list.loading} error={list.error} onRetry={list.reload} />
+            <div className={`table-wrap ${list.loading ? "is-refreshing" : ""}`}>
               <table className="data">
                 <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th><th>Summary</th></tr></thead>
                 <tbody>

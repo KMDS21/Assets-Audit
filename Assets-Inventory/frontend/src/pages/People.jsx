@@ -157,15 +157,21 @@ export default function People() {
   const [credentials, setCredentials] = useState(null);
 
   const list = useApi(
-    () => (companyId && can("users_manage") ? api(`/companies/${companyId}/users`) : Promise.resolve({ items: [] })),
+    (signal) =>
+      companyId && can("users_manage")
+        ? api(`/companies/${companyId}/users`, { signal })
+        : Promise.resolve({ items: [] }),
     [companyId, can("users_manage")],
   );
   const companyInfo = useApi(
-    () => (companyId ? api(`/companies/${companyId}`) : Promise.resolve(null)),
+    (signal) => (companyId ? api(`/companies/${companyId}`, { signal }) : Promise.resolve(null)),
     [companyId],
   );
   const locations = useApi(
-    () => (companyId && isPlatform ? api(`/companies/${companyId}/locations`) : Promise.resolve({ items: [] })),
+    (signal) =>
+      companyId && isPlatform
+        ? api(`/companies/${companyId}/locations`, { signal })
+        : Promise.resolve({ items: [] }),
     [companyId, isPlatform],
   );
 
@@ -215,7 +221,7 @@ export default function People() {
             <p>{roleKey === "COMPANY_MANAGER" || !isPlatform ? "Company managers can create and manage auditors only." : "Company managers and auditors."}</p>
           </div>
         </div>
-        {list.loading ? <LoadingPanel label="Loading accounts…" /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+        {list.loading && !list.data ? <LoadingPanel label="Loading accounts…" /> : list.error && !list.data ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
           <div className="table-wrap">
             <table className="data">
               <thead>

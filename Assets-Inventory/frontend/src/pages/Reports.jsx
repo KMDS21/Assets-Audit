@@ -31,11 +31,14 @@ export default function Reports() {
 
   const companyParam = isPlatform ? { companyId } : {};
   const summary = useApi(
-    () => (companyId ? api(`/reports/summary${qs(companyParam)}`) : Promise.resolve(null)),
+    (signal) => (companyId ? api(`/reports/summary${qs(companyParam)}`, { signal }) : Promise.resolve(null)),
     [companyId, isPlatform],
   );
   const warranty = useApi(
-    () => (companyId ? api(`/reports/warranty${qs({ ...companyParam, state: warrantyState, page: warrantyPage, pageSize: 50 })}`) : Promise.resolve(null)),
+    (signal) =>
+      companyId
+        ? api(`/reports/warranty${qs({ ...companyParam, state: warrantyState, page: warrantyPage, pageSize: 50 })}`, { signal })
+        : Promise.resolve(null),
     [companyId, isPlatform, warrantyState, warrantyPage],
   );
 
@@ -69,7 +72,7 @@ export default function Reports() {
         ) : null}
       </PageHead>
 
-      {summary.loading && !s ? <LoadingPanel label="Building report…" /> : summary.error ? <ErrorPanel error={summary.error} onRetry={summary.reload} /> : s ? (
+      {summary.loading && !s ? <LoadingPanel label="Building report…" /> : summary.error && !s ? <ErrorPanel error={summary.error} onRetry={summary.reload} /> : s ? (
         <>
           <div className="kpi-grid">
             <Kpi label="Assets" value={s.totals.assets} foot={`${s.limits.usage.assets} of ${s.limits.maxAssets} plan slots used`} iconName="assets" tone="tone-blue" />
@@ -148,7 +151,7 @@ export default function Reports() {
             </select>
           </div>
         </div>
-        {warranty.loading && !w ? <LoadingPanel label="Loading warranty report…" /> : warranty.error ? <ErrorPanel error={warranty.error} onRetry={warranty.reload} /> : w ? (
+        {warranty.loading && !w ? <LoadingPanel label="Loading warranty report…" /> : warranty.error && !w ? <ErrorPanel error={warranty.error} onRetry={warranty.reload} /> : w ? (
           <div className="table-wrap">
             <table className="data">
               <thead><tr><th>Asset</th><th>Type</th><th>Location</th><th>Holder</th><th>Status</th><th>Condition</th><th>Warranty ends</th><th>State</th></tr></thead>

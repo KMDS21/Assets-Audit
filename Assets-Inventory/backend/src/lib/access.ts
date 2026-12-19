@@ -53,9 +53,15 @@ function normalizeRoleKey(value: string): RoleKey | null {
     : null;
 }
 
+export type PreloadedActorExtras = {
+  locationIds?: string[];
+  companyFeatures?: Array<{ featureKey: string; enabled: boolean }>;
+};
+
 export async function buildActorFromUser(
   user: User & { role: Role | null; company: Company | null },
   rolePermissions?: string[],
+  preloaded?: PreloadedActorExtras,
 ): Promise<AccessContext> {
   const roleKey = normalizeRoleKey(user.role?.key || "");
   if (!roleKey) throw unauthorized("Your account role is not configured.", "ROLE_NOT_CONFIGURED");
@@ -94,15 +100,19 @@ export async function buildActorFromUser(
     } else {
       permissions = [...(ROLE_TEMPLATES[roleKey] || [])];
     }
-    // Location scope
-    const locs = await withSystemDb((tx) =>
-      tx.userLocation.findMany({ where: { userId: user.id }, select: { locationId: true } }),
-    );
+    // Location scope (preloaded by loadActor in the same system transaction).
+    const locs = preloaded?.locationIds
+      ? preloaded.locationIds.map((locationId) => ({ locationId }))
+      : await withSystemDb((tx) =>
+          tx.userLocation.findMany({ where: { userId: user.id }, select: { locationId: true } }),
+        );
     locationIds = locs.length ? locs.map((l) => l.locationId) : null;
-    // Features
-    const rows = await withSystemDb((tx) =>
-      tx.companyFeature.findMany({ where: { companyId: company!.id }, select: { featureKey: true, enabled: true } }),
-    );
+    // Features (preloaded by loadActor in the same system transaction).
+    const rows = preloaded?.companyFeatures
+      ? preloaded.companyFeatures
+      : await withSystemDb((tx) =>
+          tx.companyFeature.findMany({ where: { companyId: company!.id }, select: { featureKey: true, enabled: true } }),
+        );
     if (!rows.length) {
       features = new Set(DEFAULT_FEATURES);
     } else {
@@ -145,9 +155,28 @@ export async function loadActor(userId: string): Promise<AccessContext> {
       where: { roleId: user.roleId },
       select: { permissionKey: true },
     });
-    return { user, perms: perms.map((p) => p.permissionKey) };
+    // Company accounts need location scope and features; load them in this same
+    // system transaction to avoid extra round trips on every authenticated request.
+    if (user.userType === "COMPANY" && user.company) {
+      const [locs, features] = await Promise.all([
+        tx.userLocation.findMany({ where: { userId: user.id }, select: { locationId: true } }),
+        tx.companyFeature.findMany({
+          where: { companyId: user.company.id },
+          select: { featureKey: true, enabled: true },
+        }),
+      ]);
+      return {
+        user,
+        perms: perms.map((p) => p.permissionKey),
+        preloaded: {
+          locationIds: locs.map((l) => l.locationId),
+          companyFeatures: features,
+        } satisfies PreloadedActorExtras,
+      };
+    }
+    return { user, perms: perms.map((p) => p.permissionKey), preloaded: undefined };
   });
-  return buildActorFromUser(data.user, data.perms);
+  return buildActorFromUser(data.user, data.perms, data.preloaded);
 }
 
 export function hasPermission(actor: AccessContext, permission: string): boolean {

@@ -11,7 +11,7 @@ import { authorizeCompany, type AccessContext } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
 import { auditActor, createAssetCore, type CreateAssetInput } from "../lib/asset-service.ts";
 import { assetInclude, serializeAsset, type AssetFull } from "../lib/serializers.ts";
-import { buildAssetWhere } from "../lib/asset-query.ts";
+import { buildAssetWhere } from "../services/asset-query.service.ts";
 import { loadConfig } from "../config/env.ts";
 import { badRequest, conflict, notFound } from "../lib/errors.ts";
 import { ah, body, formatDateOnly, looksLikeUuid, parseDateOnly, query, uuidParam } from "../lib/http.ts";

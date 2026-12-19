@@ -1,10 +1,11 @@
 /* Shared asset filter builder used by list, export and reports. */
 import type { Prisma } from "@prisma/client";
 import type { AssetCondition, AssetStatus, WarrantyState } from "@assetflow/shared";
-import type { AccessContext } from "./access.ts";
-import { addDays, todayUTC } from "./http.ts";
-import type { Db } from "./prisma.ts";
-import { assetInclude, serializeAsset, type AssetFull } from "./serializers.ts";
+import type { AccessContext } from "../lib/access.ts";
+import { addDays, todayUTC } from "../lib/http.ts";
+import type { Db } from "../lib/prisma.ts";
+import { assetListInclude, serializeAsset, type AssetListFull } from "../lib/serializers.ts";
+import { multiTokenWhere } from "./search.service.ts";
 
 export type AssetFilterInput = {
   q?: string;
@@ -48,16 +49,15 @@ export function buildAssetWhere(
   if (filters.condition) and.push({ condition: filters.condition });
 
   if (filters.q) {
-    and.push({
-      OR: [
-        { assetNumber: { contains: filters.q, mode: "insensitive" } },
-        { name: { contains: filters.q, mode: "insensitive" } },
-        { brand: { contains: filters.q, mode: "insensitive" } },
-        { model: { contains: filters.q, mode: "insensitive" } },
-        { serialNumber: { contains: filters.q, mode: "insensitive" } },
-        { holder: { name: { contains: filters.q, mode: "insensitive" } } },
-      ],
-    });
+    const search = multiTokenWhere<Prisma.AssetWhereInput>(filters.q, (token) => [
+      { assetNumber: { contains: token, mode: "insensitive" } },
+      { name: { contains: token, mode: "insensitive" } },
+      { brand: { contains: token, mode: "insensitive" } },
+      { model: { contains: token, mode: "insensitive" } },
+      { serialNumber: { contains: token, mode: "insensitive" } },
+      { holder: { name: { contains: token, mode: "insensitive" } } },
+    ]);
+    if (search) and.push(search);
   }
 
   if (filters.warranty) {
@@ -87,24 +87,24 @@ export function buildAssetWhere(
 export function assetOrderBy(
   sort: string,
   dir: "asc" | "desc",
-): Prisma.AssetOrderByWithRelationInput {
-  const d = dir === "desc" ? "desc" : "asc";
+): Prisma.AssetOrderByWithRelationInput[] {
+  const d: Prisma.SortOrder = dir === "desc" ? "desc" : "asc";
   switch (sort) {
     case "name":
-      return { name: d };
+      return [{ name: d }, { assetNumber: "asc" }, { id: "asc" }];
     case "createdAt":
-      return { createdAt: d };
+      return [{ createdAt: d }, { assetNumber: "asc" }, { id: "asc" }];
     case "updatedAt":
-      return { updatedAt: d };
+      return [{ updatedAt: d }, { assetNumber: "asc" }, { id: "asc" }];
     case "status":
-      return { status: d };
+      return [{ status: d }, { assetNumber: "asc" }, { id: "asc" }];
     case "condition":
-      return { condition: d };
+      return [{ condition: d }, { assetNumber: "asc" }, { id: "asc" }];
     case "warrantyEnd":
-      return { warrantyEnd: d };
+      return [{ warrantyEnd: d }, { assetNumber: "asc" }, { id: "asc" }];
     case "assetNumber":
     default:
-      return { assetNumber: d };
+      return [{ assetNumber: d }, { id: "asc" }];
   }
 }
 
@@ -114,13 +114,13 @@ export async function queryAssetRows(
   company: { id: string; warrantyWarnDays: number },
   filters: AssetFilterInput,
   opts: { skip?: number; take?: number; sort?: string; dir?: "asc" | "desc" } = {},
-): Promise<{ items: AssetFull[]; total: number }> {
+): Promise<{ items: AssetListFull[]; total: number }> {
   const where = buildAssetWhere(actor, company.id, company, filters);
   const [total, rows] = await Promise.all([
     tx.asset.count({ where }),
     tx.asset.findMany({
       where,
-      include: assetInclude,
+      include: assetListInclude,
       orderBy: assetOrderBy(opts.sort || "assetNumber", opts.dir || "asc"),
       ...(opts.skip !== undefined ? { skip: opts.skip } : {}),
       ...(opts.take !== undefined ? { take: opts.take } : {}),
@@ -129,6 +129,6 @@ export async function queryAssetRows(
   return { items: rows, total };
 }
 
-export function serializeAssetList(rows: AssetFull[]) {
+export function serializeAssetList(rows: AssetListFull[]) {
   return rows.map(serializeAsset);
 }

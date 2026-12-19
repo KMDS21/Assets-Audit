@@ -32,7 +32,10 @@ function LocationsTab({ companyId, onChange }) {
   const { session, activeCompany } = useApp();
   const isSuperAdmin = session?.roleKey === "SUPER_ADMIN";
   const list = useApi(
-    () => (isSuperAdmin ? Promise.resolve({ items: [] }) : api(`/companies/${companyId}/locations`)),
+    (signal) =>
+      isSuperAdmin
+        ? Promise.resolve({ items: [] })
+        : api(`/companies/${companyId}/locations`, { signal }),
     [companyId, isSuperAdmin],
   );
 
@@ -57,7 +60,7 @@ function LocationsTab({ companyId, onChange }) {
           </p>
         </div>
       </div>
-      {list.loading ? <LoadingPanel /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+      {list.loading && !list.data ? <LoadingPanel /> : list.error && !list.data ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
         <div className="table-wrap">
           <table className="data">
             <thead><tr><th>Code</th><th>Name</th><th>Address</th><th>Status</th></tr></thead>
@@ -83,8 +86,8 @@ function LocationsTab({ companyId, onChange }) {
 
 function CatalogueTab({ companyId, onChange }) {
   const { toast, confirm } = useApp();
-  const categories = useApi(() => api(`/companies/${companyId}/categories`), [companyId]);
-  const types = useApi(() => api(`/companies/${companyId}/asset-types`), [companyId]);
+  const categories = useApi((signal) => api(`/companies/${companyId}/categories`, { signal }), [companyId]);
+  const types = useApi((signal) => api(`/companies/${companyId}/asset-types`, { signal }), [companyId]);
   const [modal, setModal] = useState(null);
   const [form, setForm] = useState({ code: "", name: "", numberingPattern: "", categoryId: "" });
   const [busy, setBusy] = useState(false);
@@ -160,7 +163,7 @@ function CatalogueTab({ companyId, onChange }) {
             <div><h3>Categories</h3><p>Optional numbering override per category.</p></div>
             <button type="button" className="btn primary sm" onClick={() => openCategory(null)}><Icon name="plus" size={15} /> Add</button>
           </div>
-          {categories.loading ? <LoadingPanel /> : categories.error ? <ErrorPanel error={categories.error} onRetry={categories.reload} /> : (
+          {categories.loading && !categories.data ? <LoadingPanel /> : categories.error && !categories.data ? <ErrorPanel error={categories.error} onRetry={categories.reload} /> : (
             <div className="table-wrap">
               <table className="data compact">
                 <thead><tr><th>Code</th><th>Name</th><th>Pattern</th><th aria-label="Actions" /></tr></thead>
@@ -184,7 +187,7 @@ function CatalogueTab({ companyId, onChange }) {
             <div><h3>Asset types</h3><p>Laptop, monitor, desk — the {`{TYPE}`} token.</p></div>
             <button type="button" className="btn primary sm" onClick={() => openType(null)} disabled={!catItems.length}><Icon name="plus" size={15} /> Add</button>
           </div>
-          {types.loading ? <LoadingPanel /> : types.error ? <ErrorPanel error={types.error} onRetry={types.reload} /> : (
+          {types.loading && !types.data ? <LoadingPanel /> : types.error && !types.data ? <ErrorPanel error={types.error} onRetry={types.reload} /> : (
             <div className="table-wrap">
               <table className="data compact">
                 <thead><tr><th>Code</th><th>Name</th><th>Category</th><th aria-label="Actions" /></tr></thead>
@@ -220,12 +223,12 @@ function CatalogueTab({ companyId, onChange }) {
 
 function SettingsTab({ companyId, onChange }) {
   const { toast } = useApp();
-  const info = useApi(() => api(`/companies/${companyId}/settings`), [companyId]);
-  const refs = useApi(async () => {
+  const info = useApi((signal) => api(`/companies/${companyId}/settings`, { signal }), [companyId]);
+  const refs = useApi(async (signal) => {
     const [categories, types, locations] = await Promise.all([
-      api(`/companies/${companyId}/categories`),
-      api(`/companies/${companyId}/asset-types`),
-      api(`/companies/${companyId}/locations`),
+      api(`/companies/${companyId}/categories`, { signal }),
+      api(`/companies/${companyId}/asset-types`, { signal }),
+      api(`/companies/${companyId}/locations`, { signal }),
     ]);
     return { categories: categories.items || [], types: types.items || [], locations: locations.items || [] };
   }, [companyId]);
@@ -280,8 +283,8 @@ function SettingsTab({ companyId, onChange }) {
     }
   };
 
-  if (info.loading) return <LoadingPanel />;
-  if (info.error) return <ErrorPanel error={info.error} onRetry={info.reload} />;
+  if (info.loading && !info.data) return <LoadingPanel />;
+  if (info.error && !info.data) return <ErrorPanel error={info.error} onRetry={info.reload} />;
   const data = refs.data || { categories: [], types: [], locations: [] };
   return (
     <div className="grid-2">
@@ -331,7 +334,7 @@ function SettingsTab({ companyId, onChange }) {
 
 function RolesTab({ companyId }) {
   const { toast } = useApp();
-  const data = useApi(() => api(`/companies/${companyId}/roles`), [companyId]);
+  const data = useApi((signal) => api(`/companies/${companyId}/roles`, { signal }), [companyId]);
   const [draft, setDraft] = useState({});
   const [busy, setBusy] = useState("");
 
@@ -342,8 +345,8 @@ function RolesTab({ companyId }) {
     setDraft(next);
   }, [data.data]);
 
-  if (data.loading) return <LoadingPanel />;
-  if (data.error) return <ErrorPanel error={data.error} onRetry={data.reload} />;
+  if (data.loading && !data.data) return <LoadingPanel />;
+  if (data.error && !data.data) return <ErrorPanel error={data.error} onRetry={data.reload} />;
   const roles = data.data?.items || [];
   const catalog = data.data?.permissionCatalog || [];
   const allowed = data.data?.allowedPermissions || {};
@@ -401,14 +404,14 @@ function RolesTab({ companyId }) {
 
 function FeaturesTab({ companyId, onChange }) {
   const { toast } = useApp();
-  const data = useApi(() => api(`/companies/${companyId}/features`), [companyId]);
+  const data = useApi((signal) => api(`/companies/${companyId}/features`, { signal }), [companyId]);
   const [enabled, setEnabled] = useState({});
   useEffect(() => {
     if (data.data?.items) setEnabled(Object.fromEntries(data.data.items.map((f) => [f.key, f.enabled])));
   }, [data.data]);
 
-  if (data.loading) return <LoadingPanel />;
-  if (data.error) return <ErrorPanel error={data.error} onRetry={data.reload} />;
+  if (data.loading && !data.data) return <LoadingPanel />;
+  if (data.error && !data.data) return <ErrorPanel error={data.error} onRetry={data.reload} />;
   const items = data.data?.items || [];
 
   const save = async () => {

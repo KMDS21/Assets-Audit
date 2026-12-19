@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, Modal, PageHead, Pill, humanize } from "../ui.jsx";
-import { CompanyStatusPill, ErrorPanel, LoadingPanel, Pager, useApi } from "../backend-ui.jsx";
+import { CompanyStatusPill, ErrorPanel, LoadingPanel, Pager, RefreshIndicator, SearchClear, useApi, useDebouncedValue } from "../backend-ui.jsx";
 
 const emptyForm = {
   code: "",
@@ -256,9 +256,13 @@ export default function Companies() {
   const [statusCompany, setStatusCompany] = useState(null);
   const [managers, setManagers] = useState([]);
 
+  const debouncedQ = useDebouncedValue(q, 300);
   const list = useApi(
-    () => (isPlatform ? api(`/companies${qs({ q, status, page, pageSize: 20 })}`) : Promise.resolve({ items: sessionCompanies, total: sessionCompanies.length })),
-    [q, status, page, isPlatform, sessionCompanies.length],
+    (signal) =>
+      isPlatform
+        ? api(`/companies${qs({ q: debouncedQ, status, page, pageSize: 20 })}`, { signal })
+        : Promise.resolve({ items: sessionCompanies, total: sessionCompanies.length }),
+    [debouncedQ, status, page, isPlatform, sessionCompanies.length],
   );
 
   useEffect(() => {
@@ -314,9 +318,10 @@ export default function Companies() {
             <p>{total} compan{total === 1 ? "y" : "ies"} · {activeCount} active on this page</p>
           </div>
           <div className="toolbar-inline">
-            <label className="search-input">
+            <label className={`search-input ${q ? "has-clear" : ""}`}>
               <span><Icon name="search" size={15} /></span>
               <input value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Search name or code" aria-label="Search companies" />
+              <SearchClear value={q} onClear={() => { setQ(""); setPage(1); }} />
             </label>
             <select className="select" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} aria-label="Filter by status">
               <option value="">All statuses</option>
@@ -327,8 +332,10 @@ export default function Companies() {
           </div>
         </div>
 
-        {list.loading ? <LoadingPanel label="Loading companies…" /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
-          <div className="table-wrap">
+        {list.loading && !list.data ? <LoadingPanel label="Loading companies…" /> : list.error && !list.data ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+          <>
+            <RefreshIndicator loading={list.loading} error={list.error} onRetry={list.reload} />
+            <div className={`table-wrap ${list.loading ? "is-refreshing" : ""}`}>
             <table className="data">
               <thead>
                 <tr>
@@ -366,7 +373,8 @@ export default function Companies() {
               </tbody>
             </table>
             {!items.length ? <div className="empty"><div className="empty-title">No companies yet</div><p>{can("companies_create") ? "Create the first company workspace to get started." : "Ask a provider administrator to assign you a company."}</p></div> : null}
-          </div>
+            </div>
+          </>
         )}
         {total > 20 ? <Pager page={page} pages={pages} total={total} noun="company" onPage={setPage} /> : null}
       </section>

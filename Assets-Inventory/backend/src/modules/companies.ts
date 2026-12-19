@@ -44,11 +44,14 @@ import {
   serializeRole,
 } from "../lib/serializers.ts";
 import { requireAuth, requirePermission, requirePlatform, requireSuperAdmin } from "../middleware/auth.ts";
+import { multiTokenWhere } from "../services/search.service.ts";
 import { z } from "zod";
 
 const companyListQuery = z.object({
   q: z.string().trim().max(120).optional(),
   status: z.enum(["ACTIVE", "SUSPENDED", "ARCHIVED"]).optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  pageSize: z.coerce.number().int().min(1).max(200).optional(),
 });
 
 function auditActor(actor: { userId: string; name: string; roleKey: string }) {
@@ -143,26 +146,35 @@ export function companiesRouter(): Router {
         const where: Prisma.CompanyWhereInput = { id: { in: ids }, deletedAt: null };
         if (q.status) where.status = q.status;
         if (q.q) {
-          where.OR = [
-            { name: { contains: q.q, mode: "insensitive" } },
-            { code: { contains: q.q, mode: "insensitive" } },
-          ];
+          const search = multiTokenWhere<Prisma.CompanyWhereInput>(q.q, (token) => [
+            { name: { contains: token, mode: "insensitive" } },
+            { code: { contains: token, mode: "insensitive" } },
+          ]);
+          if (search) where.AND = search.AND;
         }
-        const rows = await tx.company.findMany({
-          where,
-          orderBy: { name: "asc" },
-          include: {
-            _count: {
-              select: {
-                users: true,
-                assets: { where: { deletedAt: null } },
-                locationAssignments: { where: { location: { deletedAt: null } } },
-                holders: true,
+        // Callers such as LocationsCatalog request the full list without page params.
+        const paginate = q.page !== undefined || q.pageSize !== undefined;
+        const page = q.page ?? 1;
+        const pageSize = q.pageSize ?? 20;
+        const [total, rows] = await Promise.all([
+          paginate ? tx.company.count({ where }) : Promise.resolve(null),
+          tx.company.findMany({
+            where,
+            orderBy: [{ name: "asc" }, { id: "asc" }],
+            ...(paginate ? { skip: (page - 1) * pageSize, take: pageSize } : {}),
+            include: {
+              _count: {
+                select: {
+                  users: true,
+                  assets: { where: { deletedAt: null } },
+                  locationAssignments: { where: { location: { deletedAt: null } } },
+                  holders: true,
+                },
               },
             },
-          },
-        });
-        return rows.map((c) => ({
+          }),
+        ]);
+        const items = rows.map((c) => ({
           ...serializeCompany(c),
           counts: {
             users: c._count.users,
@@ -171,8 +183,15 @@ export function companiesRouter(): Router {
             holders: c._count.holders,
           },
         }));
+        return {
+          items,
+          total: total ?? items.length,
+          page,
+          pageSize,
+          totalPages: Math.ceil((total ?? items.length) / pageSize),
+        };
       });
-      res.json({ items: data, total: data.length });
+      res.json(data);
     }),
   );
 

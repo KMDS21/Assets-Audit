@@ -13,7 +13,7 @@ import {
 } from "../backend-ui.jsx";
 
 function CompanyReport({ company, onClose }) {
-  const report = useApi(() => api(`/platform/companies/${company.id}/report`), [company.id]);
+  const report = useApi((signal) => api(`/platform/companies/${company.id}/report`, { signal }), [company.id]);
   const r = report.data;
   return (
     <Modal
@@ -30,7 +30,7 @@ function CompanyReport({ company, onClose }) {
         </>
       }
     >
-      {report.loading && !r ? <LoadingPanel label="Building company report…" /> : report.error ? <ErrorPanel error={report.error} onRetry={report.reload} /> : r ? (
+      {report.loading && !r ? <LoadingPanel label="Building company report…" /> : report.error && !r ? <ErrorPanel error={report.error} onRetry={report.reload} /> : r ? (
         <div className="form-stack">
           <div className="kpi-grid">
             <Kpi label="Assets" value={r.summary.totals.assets} foot={`${r.summary.limits.usage.assets} / ${r.summary.limits.maxAssets}`} iconName="assets" tone="tone-blue" />
@@ -80,14 +80,14 @@ function CompanyReport({ company, onClose }) {
 
 export default function PlatformReports() {
   const { selectCompany } = useApp();
-  const overview = useApi(() => api("/platform/overview"), []);
+  const overview = useApi((signal) => api("/platform/overview", { signal }), []);
   const [reportCompany, setReportCompany] = useState(null);
   const o = overview.data;
 
   return (
     <>
       <PageHead title="Platform reports" sub="Every company, plan usage and warranty watch in one portfolio." />
-      {overview.loading && !o ? <LoadingPanel label="Loading platform overview…" /> : overview.error ? <ErrorPanel error={overview.error} onRetry={overview.reload} /> : o ? (
+      {overview.loading && !o ? <LoadingPanel label="Loading platform overview…" /> : overview.error && !o ? <ErrorPanel error={overview.error} onRetry={overview.reload} /> : o ? (
         <>
           <div className="kpi-grid">
             <Kpi label="Companies" value={o.totals.companies} foot={`${o.totals.activeCompanies} active · ${o.totals.suspendedCompanies} suspended`} iconName="platform" tone="tone-blue" />

@@ -13,7 +13,7 @@ import {
 } from "@assetflow/shared";
 import { authorizeCompany } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
-import { queryAssetRows } from "../lib/asset-query.ts";
+import { queryAssetRows } from "../services/asset-query.service.ts";
 import {
   auditActor,
   canViewAllAssets,

@@ -109,6 +109,20 @@ export class ApiError extends Error {
   }
 }
 
+export function isAbortError(err) {
+  return Boolean(err) && (err.name === "AbortError" || err.code === "ABORTED");
+}
+
+function abortError(signal) {
+  if (signal?.reason && signal.reason.name === "AbortError") return signal.reason;
+  if (typeof DOMException !== "undefined") {
+    return new DOMException("The request was cancelled.", "AbortError");
+  }
+  const err = new Error("The request was cancelled.");
+  err.name = "AbortError";
+  return err;
+}
+
 function authHeaders(extra = {}) {
   return { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...extra };
 }
@@ -213,8 +227,10 @@ export function refreshSession() {
 }
 
 async function request(path, opts = {}, allowRetry = true) {
-  const { method = "GET", body, headers = {}, formData, raw } = opts;
+  const { method = "GET", body, headers = {}, formData, raw, signal } = opts;
+  if (signal?.aborted) throw abortError(signal);
   const init = { method, headers: authHeaders(headers), credentials: "include", cache: "no-store" };
+  if (signal) init.signal = signal;
   if (formData) init.body = formData;
   else if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
@@ -224,13 +240,15 @@ async function request(path, opts = {}, allowRetry = true) {
   let res;
   try {
     res = await fetch(`${BASE}${path}`, init);
-  } catch {
+  } catch (err) {
+    if (isAbortError(err) || signal?.aborted) throw abortError(signal);
     throw new ApiError("Cannot reach the server. Check your connection and try again.", 0, "NETWORK");
   }
 
   if (res.status === 401) {
     if (allowRetry && canRefreshPath(path)) {
       const refreshed = await refreshSession();
+      if (signal?.aborted) throw abortError(signal);
       if (refreshed.ok) return request(path, opts, false);
       // Offline, rate-limited or server hiccup: keep the session; the caller can retry.
       if (isSessionEndingError(refreshed.error)) {

@@ -211,7 +211,7 @@ function AssignCompanies({ manager, companies, onClose, onSaved }) {
 
 export default function ProviderTeam() {
   const { companies, toast, confirm } = useApp();
-  const list = useApi(() => api("/provider/managers"), []);
+  const list = useApi((signal) => api("/provider/managers", { signal }), []);
   const [createOpen, setCreateOpen] = useState(false);
   const [credentials, setCredentials] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -251,7 +251,7 @@ export default function ProviderTeam() {
             <p>{managers.length} manager{managers.length === 1 ? "" : "s"}</p>
           </div>
         </div>
-        {list.loading ? <LoadingPanel label="Loading provider managers…" /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+        {list.loading && !list.data ? <LoadingPanel label="Loading provider managers…" /> : list.error && !list.data ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
           <div className="table-wrap">
             <table className="data">
               <thead>

@@ -293,8 +293,8 @@ function AssignCompanies({ location, companies, onClose, onSaved }) {
  */
 export function LocationsCatalog({ defaultCompanyId, onChange, embedded = false }) {
   const { confirm, toast } = useApp();
-  const list = useApi(() => api("/locations"), []);
-  const companyList = useApi(() => api("/companies"), []);
+  const list = useApi((signal) => api("/locations", { signal }), []);
+  const companyList = useApi((signal) => api("/companies", { signal }), []);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState(null);
   const [assigning, setAssigning] = useState(null);
@@ -337,7 +337,7 @@ export function LocationsCatalog({ defaultCompanyId, onChange, embedded = false 
             <Icon name="plus" size={15} /> Add location
           </button>
         </div>
-        {list.loading ? <LoadingPanel label="Loading locations…" /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+        {list.loading && !list.data ? <LoadingPanel label="Loading locations…" /> : list.error && !list.data ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
           <div className="table-wrap">
             <table className="data">
               <thead>

@@ -73,6 +73,7 @@ model Company {
   conditionLogs      AssetConditionLog[]
 
   @@index([deletedAt])
+  @@index([deletedAt, name])
   @@map("companies")
 }
 
@@ -309,6 +310,7 @@ model Holder {
 
   @@index([companyId])
   @@index([companyId, name])
+  @@index([companyId, isActive, name])
   @@map("holders")
 }
 
@@ -359,6 +361,17 @@ model Asset {
   @@index([condition])
   @@index([warrantyEnd])
   @@index([deletedAt])
+  @@index([companyId, deletedAt, assetNumber])
+  @@index([companyId, deletedAt, name])
+  @@index([companyId, deletedAt, createdAt])
+  @@index([companyId, deletedAt, updatedAt])
+  @@index([companyId, deletedAt, status])
+  @@index([companyId, deletedAt, condition])
+  @@index([companyId, deletedAt, warrantyEnd])
+  @@index([companyId, locationId, deletedAt, assetNumber])
+  @@index([companyId, typeId])
+  @@index([companyId, holderId])
+  @@index([companyId, hasWarranty, warrantyEnd])
   @@map("assets")
 }
 
@@ -407,6 +420,8 @@ model AssetMovement {
 
   @@index([companyId, occurredAt])
   @@index([assetId, occurredAt])
+  @@index([companyId, occurredAt(sort: Desc), createdAt(sort: Desc)])
+  @@index([companyId, type, occurredAt(sort: Desc)])
   @@map("asset_movements")
 }
 
@@ -447,5 +462,8 @@ model AuditLog {
   @@index([companyId, createdAt])
   @@index([action])
   @@index([entityType, entityId])
+  @@index([companyId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([companyId, action, createdAt(sort: Desc)])
+  @@index([companyId, actorRole, createdAt(sort: Desc)])
   @@map("audit_logs")
 }

@@ -12,14 +12,18 @@ import {
   MovementPill,
   Pager,
   QrModal,
+  RefreshIndicator,
+  SearchClear,
   WarrantyPill,
   useApi,
+  useDebouncedValue,
 } from "../backend-ui.jsx";
 
 const CONDITIONS = ["NEW", "GOOD", "FAIR", "POOR", "DAMAGED"];
 const STATUSES = ["IN_USE", "IN_STORE", "DISPOSED", "LOST"];
+const EMPTY_REFS = { locations: [], categories: [], types: [], holders: [] };
 
-function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
+function AssetFormModal({ open, asset, refs, onClose, onSaved, onRefsChanged }) {
   const { activeCompany, toast } = useApp();
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState(false);
@@ -133,6 +137,7 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
         const created = await api(`/companies/${activeCompany.id}/assets`, { method: "POST", body });
         toast(`Asset ${created.assetNumber} registered`);
         saved = created;
+        if (form.holderName) onRefsChanged?.();
       }
       onSaved?.(saved);
       onClose();
@@ -583,20 +588,30 @@ function ConditionModal({ asset, onClose, onSaved }) {
   );
 }
 
-function AssetDetailModal({ id, refs, onClose, onChanged }) {
+function AssetDetailModal({ id, refs, onRefsChanged, onClose, onChanged }) {
   const { can, isPlatform, toast, confirm, refresh } = useApp();
   const [tab, setTab] = useState("details");
   const [modal, setModal] = useState("");
   const [qrOpen, setQrOpen] = useState(false);
-  const detail = useApi(() => api(`/assets/${id}`), [id]);
-  const assignments = useApi(() => api(`/assets/${id}/assignments`), [id]);
-  const movements = useApi(() => api(`/assets/${id}/movements`), [id]);
+  const historyActive = tab === "history";
+  const detail = useApi((signal) => api(`/assets/${id}`, { signal }), [id]);
+  // History data is only needed when the History/assignment panels are opened.
+  const assignments = useApi(
+    (signal) => (historyActive ? api(`/assets/${id}/assignments`, { signal }) : Promise.resolve(null)),
+    [id, historyActive],
+  );
+  const movements = useApi(
+    (signal) => (historyActive ? api(`/assets/${id}/movements`, { signal }) : Promise.resolve(null)),
+    [id, historyActive],
+  );
   const asset = detail.data;
 
   const reloadAll = () => {
     detail.reload();
-    assignments.reload();
-    movements.reload();
+    if (historyActive) {
+      assignments.reload();
+      movements.reload();
+    }
     onChanged?.();
     refresh();
   };
@@ -650,8 +665,9 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
         </>
       }
     >
-      {detail.loading && !asset ? <LoadingPanel label="Loading asset…" /> : detail.error ? <ErrorPanel error={detail.error} onRetry={detail.reload} /> : asset ? (
+      {detail.loading && !asset ? <LoadingPanel label="Loading asset…" /> : detail.error && !asset ? <ErrorPanel error={detail.error} onRetry={detail.reload} /> : asset ? (
         <div className="form-stack">
+          <RefreshIndicator loading={detail.loading} error={detail.error} onRetry={detail.reload} />
           <div className="detail-action-bar">
             <div className="chip-row">
               <ConditionPill value={asset.condition} label={asset.conditionLabel} />
@@ -673,7 +689,13 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
             onChange={setTab}
             tabs={[
               { key: "details", label: "Details" },
-              { key: "history", label: "History", count: (assignments.data?.items?.length || 0) + (movements.data?.items?.length || 0) },
+              {
+                key: "history",
+                label: "History",
+                count: assignments.data || movements.data
+                  ? (assignments.data?.items?.length || 0) + (movements.data?.items?.length || 0)
+                  : undefined,
+              },
               { key: "condition", label: "Condition", count: asset.conditionLogs?.length || 0 },
             ]}
           />
@@ -732,7 +754,7 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
             <div className="grid-2">
               <section className="panel">
                 <div className="panel-head"><div><h3>Holder history</h3><p>Assignment periods</p></div></div>
-                {assignments.loading ? <LoadingPanel label="Loading assignments…" /> : (
+                {assignments.loading && !assignments.data ? <LoadingPanel label="Loading assignments…" /> : assignments.error && !assignments.data ? <ErrorPanel error={assignments.error} onRetry={assignments.reload} /> : (
                   <div className="table-wrap">
                     <table className="data compact">
                       <thead><tr><th>Holder</th><th>Assigned</th><th>Released</th><th>Condition out</th></tr></thead>
@@ -753,7 +775,7 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
               </section>
               <section className="panel">
                 <div className="panel-head"><div><h3>Movement ledger</h3><p>Append-only history</p></div></div>
-                {movements.loading ? <LoadingPanel label="Loading movements…" /> : (
+                {movements.loading && !movements.data ? <LoadingPanel label="Loading movements…" /> : movements.error && !movements.data ? <ErrorPanel error={movements.error} onRetry={movements.reload} /> : (
                   <div className="table-wrap">
                     <table className="data compact">
                       <thead><tr><th>Type</th><th>Route</th><th>When</th></tr></thead>
@@ -802,8 +824,18 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
           ) : null}
 
           <QrModal open={qrOpen} asset={asset} onClose={() => setQrOpen(false)} />
-          {modal === "edit" ? <AssetFormModal open asset={asset} refs={refs} onClose={() => setModal("")} onSaved={reloadAll} /> : null}
-          {modal === "holder" ? <HolderModal asset={asset} holders={refs.holders} onClose={() => setModal("")} onSaved={reloadAll} /> : null}
+          {modal === "edit" ? <AssetFormModal open asset={asset} refs={refs} onClose={() => setModal("")} onSaved={reloadAll} onRefsChanged={onRefsChanged} /> : null}
+          {modal === "holder" ? (
+            <HolderModal
+              asset={asset}
+              holders={refs.holders}
+              onClose={() => setModal("")}
+              onSaved={() => {
+                reloadAll();
+                onRefsChanged?.();
+              }}
+            />
+          ) : null}
           {modal === "removeHolder" ? <RemoveHolderModal asset={asset} onClose={() => setModal("")} onSaved={reloadAll} /> : null}
           {modal === "transfer" ? <TransferModal asset={asset} locations={refs.locations} onClose={() => setModal("")} onSaved={reloadAll} /> : null}
           {modal === "warranty" ? <WarrantyModal asset={asset} onClose={() => setModal("")} onSaved={reloadAll} /> : null}
@@ -815,7 +847,7 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
 }
 
 export default function Assets() {
-  const { activeCompany, can, isPlatform, params, version, refresh, navigate } = useApp();
+  const { activeCompany, can, isPlatform, params, refresh, navigate } = useApp();
   const companyId = activeCompany?.id || "";
   const [q, setQ] = useState(params.q || "");
   const [status, setStatus] = useState("");
@@ -826,6 +858,7 @@ export default function Assets() {
   const [selected, setSelected] = useState(() => new Set());
   const [detailId, setDetailId] = useState(params.asset || "");
   const [createOpen, setCreateOpen] = useState(false);
+  const debouncedQ = useDebouncedValue(q, 300);
 
   useEffect(() => {
     if (params.q !== undefined) {
@@ -835,12 +868,17 @@ export default function Assets() {
     if (params.asset) setDetailId(params.asset);
   }, [params.q, params.asset]);
 
-  const filters = { q, status, condition, warranty, locationId };
+  const filters = { q: debouncedQ, status, condition, warranty, locationId };
   const list = useApi(
-    () => (companyId ? api(`/companies/${companyId}/assets${qs({ ...filters, page, pageSize: 20 })}`) : Promise.resolve({ items: [], total: 0, page: 1, totalPages: 1 })),
-    [companyId, q, status, condition, warranty, locationId, page, version],
+    (signal) =>
+      companyId
+        ? api(`/companies/${companyId}/assets${qs({ ...filters, page, pageSize: 20 })}`, { signal })
+        : Promise.resolve({ items: [], total: 0, page: 1, totalPages: 1 }),
+    [companyId, debouncedQ, status, condition, warranty, locationId, page],
   );
 
+  // Reference data is loaded once per company and only refreshed after mutations
+  // that can change locations, categories, types or holders.
   const refs = useApi(
     async () => {
       if (!companyId || !isPlatform) return { locations: [], categories: [], types: [], holders: [] };
@@ -857,13 +895,14 @@ export default function Assets() {
         holders: holders.items || [],
       };
     },
-    [companyId, isPlatform, version],
+    [companyId, isPlatform],
   );
 
   const items = list.data?.items || [];
+  const hasListData = Boolean(list.data);
   const total = list.data?.total || 0;
   const pages = list.data?.totalPages || 1;
-  const refData = refs.data || { locations: [], categories: [], types: [], holders: [] };
+  const refData = refs.data || EMPTY_REFS;
 
   const toggleSelect = (id) => {
     setSelected((prev) => {
@@ -914,9 +953,10 @@ export default function Assets() {
 
       <section className="panel filter-panel">
         <div className="filter-bar">
-          <label className="search-input grow">
+          <label className={`search-input grow ${q ? "has-clear" : ""}`}>
             <span><Icon name="search" size={15} /></span>
             <input value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Search asset number, name, serial or holder" aria-label="Search assets" />
+            <SearchClear value={q} onClear={() => { setQ(""); setPage(1); }} />
           </label>
           <select className="select" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} aria-label="Status">
             <option value="">All statuses</option>
@@ -955,9 +995,10 @@ export default function Assets() {
             ) : null}
           </div>
         </div>
-        {list.loading ? <LoadingPanel label="Loading assets…" /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+        {list.loading && !hasListData ? <LoadingPanel label="Loading assets…" /> : list.error && !hasListData ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
           <>
-            <div className="table-wrap">
+            <RefreshIndicator loading={list.loading} error={list.error} onRetry={list.reload} />
+            <div className={`table-wrap ${list.loading ? "is-refreshing" : ""}`}>
               <table className="data">
                 <thead>
                   <tr>
@@ -1008,6 +1049,7 @@ export default function Assets() {
         <AssetDetailModal
           id={detailId}
           refs={refData}
+          onRefsChanged={refs.reload}
           onClose={() => setDetailId("")}
           onChanged={() => list.reload()}
         />
@@ -1017,6 +1059,7 @@ export default function Assets() {
           open
           asset={null}
           refs={refData}
+          onRefsChanged={refs.reload}
           onClose={() => setCreateOpen(false)}
           onSaved={(created) => {
             list.reload();

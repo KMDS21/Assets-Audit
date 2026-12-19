@@ -20,6 +20,37 @@ export const assetInclude = {
 
 export type AssetFull = Prisma.AssetGetPayload<{ include: typeof assetInclude }>;
 
+/* Lighter relation payload for asset list/search rows: selects only the fields
+ * serializers read, so each row does not pull the full company record. */
+export const assetListInclude = {
+  type: {
+    select: {
+      id: true,
+      categoryId: true,
+      code: true,
+      name: true,
+      createdAt: true,
+      updatedAt: true,
+      category: {
+        select: {
+          id: true,
+          companyId: true,
+          code: true,
+          name: true,
+          numberingPattern: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      },
+    },
+  },
+  location: true,
+  holder: true,
+  company: { select: { id: true, warrantyWarnDays: true } },
+} satisfies Prisma.AssetInclude;
+
+export type AssetListFull = Prisma.AssetGetPayload<{ include: typeof assetListInclude }>;
+
 export function serializeCompany(company: {
   id: string;
   code: string;
@@ -199,7 +230,7 @@ export function serializeRole(
   };
 }
 
-export function serializeAsset(asset: AssetFull) {
+export function serializeAsset(asset: AssetFull | AssetListFull) {
   const warnDays = asset.company.warrantyWarnDays;
   return {
     id: asset.id,

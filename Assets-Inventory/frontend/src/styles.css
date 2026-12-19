@@ -2924,6 +2924,53 @@ table.matrix tr.changed td.perm-cell {
   }
 }
 
+/* ---------- search clear + non-destructive refresh states ---------- */
+
+.search-input.has-clear input {
+  padding-right: 36px;
+}
+.search-clear {
+  position: absolute;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.search-clear:hover,
+.search-clear:focus-visible {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.refresh-indicator {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.refresh-indicator.is-error {
+  border-color: var(--red-border, var(--border));
+  background: var(--red-soft, var(--surface-2));
+  color: var(--red-ink, var(--text));
+}
+.table-wrap.is-refreshing {
+  opacity: 0.62;
+  transition: opacity 0.15s ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
