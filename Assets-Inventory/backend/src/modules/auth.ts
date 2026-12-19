@@ -233,14 +233,15 @@ export function authRouter(): Router {
             throw unauthorized("Session is no longer valid. Please sign in again.", "REFRESH_TOKEN_INVALID");
           }
 
-          if (existing.revokedAt || existing.expiresAt.getTime() <= Date.now()) {
-            if (existing.revokedAt) {
-              await tx.refreshToken.updateMany({
-                where: { familyId: existing.familyId, revokedAt: null },
-                data: { revokedAt: new Date() },
-              });
-            }
-            return { reused: true as const };
+          if (existing.revokedAt) {
+            await tx.refreshToken.updateMany({
+              where: { familyId: existing.familyId, revokedAt: null },
+              data: { revokedAt: new Date() },
+            });
+            return { reused: true as const, expired: false as const };
+          }
+          if (existing.expiresAt.getTime() <= Date.now()) {
+            return { reused: false as const, expired: true as const };
           }
           await assertAccountUsable(existing.user, existing.user.company);
 
@@ -256,7 +257,7 @@ export function authRouter(): Router {
               where: { familyId: existing.familyId, revokedAt: null },
               data: { revokedAt: new Date() },
             });
-            return { reused: true as const };
+            return { reused: true as const, expired: false as const };
           }
           await tx.refreshToken.create({
             data: {
@@ -271,6 +272,7 @@ export function authRouter(): Router {
           });
           return {
             reused: false as const,
+            expired: false as const,
             raw,
             userId: existing.userId,
             mustChange: existing.user.mustChangePassword,
@@ -279,6 +281,10 @@ export function authRouter(): Router {
         if (result.reused) {
           clearRefreshCookie(res, config);
           throw unauthorized("Session has expired. Please sign in again.", "REFRESH_TOKEN_REUSED");
+        }
+        if (result.expired) {
+          clearRefreshCookie(res, config);
+          throw unauthorized("Your session has expired. Please sign in again.", "REFRESH_TOKEN_EXPIRED");
         }
         setRefreshCookie(res, result.raw, config);
         res.json(accessResponse(result.userId, config, { must_change_password: result.mustChange }));

@@ -1,9 +1,41 @@
 /* Application store: session, active company, permissions, hash routing,
    theme, toasts and confirm/prompt dialogs. */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, loadToken, logoutRequest, onUnauthorized, refreshSession, setToken } from "./api.js";
+import {
+  api,
+  currentToken,
+  getTokenOwner,
+  isSessionEndingError,
+  loadToken,
+  logoutRequest,
+  onUnauthorized,
+  refreshSession,
+  setToken,
+  setTokenOwner,
+  TOKEN_KEY,
+} from "./api.js";
 import { getNav, pageAllowed, resolveHome } from "./nav.js";
 import { Icon, Modal } from "./ui.jsx";
+
+const SESSION_NOTICES = {
+  REFRESH_TOKEN_EXPIRED: "Your session has expired. Sign in again to continue where you left off.",
+  REFRESH_TOKEN_REUSED: "Your session has expired. Sign in again to continue where you left off.",
+  REFRESH_TOKEN_INVALID: "Your session is no longer valid. Sign in again to continue where you left off.",
+  REFRESH_TOKEN_MISSING: "Your session has ended. Sign in again to continue where you left off.",
+  REFRESH_FAILED: "Your session could not be restored. Sign in again to continue where you left off.",
+  TAB_SIGNED_OUT: "You were signed out in another tab. Sign in again to continue.",
+  UNAUTHORIZED: "Your session has ended. Sign in again to continue where you left off.",
+  ACCOUNT_DISABLED: "This account has been deactivated. Contact your platform administrator for access.",
+  COMPANY_SUSPENDED: "This company account is suspended. Contact the platform team.",
+  COMPANY_ARCHIVED: "This company account is archived. Contact the platform team.",
+  COMPANY_DELETED: "This company account has been deleted. Contact the platform team.",
+};
+
+function noticeForSessionError(err) {
+  const code = err?.code || "";
+  if (SESSION_NOTICES[code]) return SESSION_NOTICES[code];
+  return err?.message || "Your session has ended. Sign in again to continue.";
+}
 
 export const AppContext = createContext(null);
 
@@ -179,6 +211,8 @@ export function AppProvider({ children }) {
   const [accountOpen, setAccountOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [loginError, setLoginError] = useState("");
+  const [loginNotice, setLoginNotice] = useState("");
+  const [bootError, setBootError] = useState("");
 
   const sessionRef = useRef(null);
   const activeCompanyRef = useRef(null);
@@ -257,20 +291,46 @@ export function AppProvider({ children }) {
     const sess = normalizeSession(me);
     sessionRef.current = sess;
     setSession(sess);
+    if (sess.me?.id) setTokenOwner(sess.me.id);
     return sess;
+  }, []);
+
+  const endSession = useCallback((notice = "") => {
+    sessionRef.current = null;
+    activeCompanyRef.current = null;
+    setSession(null);
+    setActiveCompany(null);
+    setToken("");
+    setAccountOpen(false);
+    setLoginNotice(notice || "");
+    setPhase("login");
   }, []);
 
   const boot = useCallback(async () => {
     setPhase("booting");
+    setBootError("");
     setLoginError("");
     try {
-      // Only call /me when an access token exists. Anonymous first visits go straight
-      // to the sign-in screen without triggering an unnecessary 401 on /auth/refresh.
+      // No access token in storage does not mean no session: the HttpOnly refresh
+      // cookie may still be valid (e.g. storage cleared or a fresh browser tab).
       if (!loadToken()) {
-        setPhase("login");
-        return;
+        const refreshed = await refreshSession();
+        if (!refreshed.ok) {
+          const err = refreshed.error;
+          if (isSessionEndingError(err)) {
+            setToken("");
+            // A missing cookie is just an anonymous visit; anything else is an ended session.
+            setLoginNotice(err?.code && err.code !== "REFRESH_TOKEN_MISSING" ? noticeForSessionError(err) : "");
+            setPhase("login");
+            return;
+          }
+          setBootError(err?.message || "We could not reach the server. Check your connection and try again.");
+          setPhase("offline");
+          return;
+        }
       }
       const sess = await loadSession();
+      setLoginNotice("");
       if (sess.mustChangePassword) {
         setPhase("force");
         return;
@@ -279,28 +339,50 @@ export function AppProvider({ children }) {
       setPhase("app");
       window.scrollTo({ top: 0 });
     } catch (err) {
+      // Keep the access token and refresh cookie on network/server hiccups so a
+      // retry can restore the session without asking for credentials again.
+      if (!isSessionEndingError(err)) {
+        setBootError(err?.message || "We could not reach the server. Check your connection and try again.");
+        setPhase("offline");
+        return;
+      }
       sessionRef.current = null;
       setSession(null);
       setActiveCompany(null);
       setToken("");
-      setLoginError(err?.status === 401 ? "" : err?.message || "Could not load your session.");
+      setLoginNotice(noticeForSessionError(err));
       setPhase("login");
     }
   }, [loadSession, syncFromHash]);
 
   useEffect(() => {
-    onUnauthorized(() => {
+    onUnauthorized((reason) => {
       if (!sessionRef.current) return;
-      sessionRef.current = null;
-      activeCompanyRef.current = null;
-      setSession(null);
-      setActiveCompany(null);
-      setToken("");
-      setAccountOpen(false);
-      setLoginError("Your session has ended. Please sign in again.");
-      setPhase("login");
+      endSession(noticeForSessionError(reason));
     });
-  }, []);
+  }, [endSession]);
+
+  useEffect(() => {
+    // Keep tabs in step: adopt rotated tokens, sign out together, and reload when
+    // another tab signs in as a different user.
+    const onStorage = (e) => {
+      if (e.key !== TOKEN_KEY) return;
+      const next = e.newValue || "";
+      if (!next) {
+        if (!sessionRef.current) return;
+        loadToken();
+        endSession("You were signed out in another tab. Sign in again to continue.");
+        return;
+      }
+      if (next === currentToken()) return;
+      loadToken();
+      const owner = getTokenOwner();
+      const meId = sessionRef.current?.me?.id || "";
+      if (sessionRef.current && owner && meId && owner !== meId) boot();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [boot, endSession]);
 
   useEffect(() => {
     applyThemeAttr(document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
@@ -377,13 +459,15 @@ export function AppProvider({ children }) {
 
   const signIn = useCallback(
     async ({ companyCode, username, password }) => {
+      setLoginNotice("");
+      setLoginError("");
       const r = await api("/auth/login", {
         method: "POST",
         body: { ...(companyCode ? { companyCode } : {}), username, password },
         noAuthRedirect: true,
         retry: false,
       });
-      setToken(r.access_token);
+      setToken(r.access_token, r.user?.id || "");
       await boot();
       return r;
     },
@@ -392,11 +476,7 @@ export function AppProvider({ children }) {
 
   const logout = useCallback(async () => {
     await logoutRequest();
-    sessionRef.current = null;
-    activeCompanyRef.current = null;
-    setSession(null);
-    setActiveCompany(null);
-    setAccountOpen(false);
+    endSession("");
     setDialog(null);
     dialogRef.current = null;
     setLoginError("");
@@ -405,8 +485,7 @@ export function AppProvider({ children }) {
     } catch {
       /* ignore */
     }
-    setPhase("login");
-  }, []);
+  }, [endSession]);
 
   const openAccount = useCallback(() => setAccountOpen(true), []);
   const closeAccount = useCallback(() => setAccountOpen(false), []);
@@ -450,11 +529,13 @@ export function AppProvider({ children }) {
       logout,
       boot,
       loginError,
+      loginNotice,
+      bootError,
     };
   }, [
     phase, session, activeCompany, page, params, version, theme, setTheme, toggleTheme, toast, confirm,
     prompt, accountOpen, openAccount, closeAccount, drawerOpen, closeDrawer, navigate, selectCompany,
-    clearCompany, refresh, reloadSession, signIn, logout, boot, loginError,
+    clearCompany, refresh, reloadSession, signIn, logout, boot, loginError, loginNotice, bootError,
   ]);
 
   return (

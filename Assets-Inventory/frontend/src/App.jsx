@@ -404,6 +404,43 @@ function QrLanding({ publicId }) {
   );
 }
 
+/* ---------------- connection retry ---------------- */
+
+function ConnectionScreen() {
+  const { bootError, boot } = useApp();
+  useEffect(() => {
+    const retry = () => boot();
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [boot]);
+  return (
+    <div className="login-view login-booting">
+      <section className="login-panel">
+        <div className="login-card">
+          <div className="login-brand">
+            <span className="brand-plate">
+              <img src="/cyruslogo.png" alt="Cyrus Information Technologies" className="brand-logo" />
+            </span>
+            <span>
+              <b>AssetFlow</b>
+              <small>Connection problem</small>
+            </span>
+          </div>
+          <p className="eyebrow">TRY AGAIN</p>
+          <h2>We couldn&apos;t load your workspace</h2>
+          <p className="muted small">
+            {bootError || "Check your internet connection and try again."} Your sign-in is kept, so you will not need to enter your
+            password again.
+          </p>
+          <button type="button" className="btn primary block spaced-top" onClick={() => boot()}>
+            Try again <Icon name="chevron" size={16} />
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 /* ---------------- root ---------------- */
 
 function AppRoot() {
@@ -430,6 +467,7 @@ function AppRoot() {
       </div>
     );
   }
+  if (phase === "offline") return <ConnectionScreen />;
   if (phase === "force") return <ForcePassword />;
   if (phase === "login") return <Login />;
   return <Shell />;

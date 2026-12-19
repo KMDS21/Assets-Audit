@@ -3,31 +3,74 @@
  * - Base path is /api/v1 (Vite proxies /api to the Express API).
  * - Access token is short lived; the refresh token is an HttpOnly cookie.
  * - A 401 triggers one refresh attempt, then the request is replayed once.
+ * - Refreshes are serialized across browser tabs so token rotation with reuse
+ *   detection does not treat a sibling tab's refresh as token theft.
  */
 
 const BASE = "/api/v1";
-const TOKEN_KEY = "af_access_token";
+export const TOKEN_KEY = "af_access_token";
+const OWNER_KEY = "af_access_owner";
+const REFRESH_LOCK = "assetflow.refresh";
+const NO_REFRESH_PATHS = new Set(["/auth/login", "/auth/refresh", "/auth/logout"]);
+
+const SESSION_END_CODES = new Set([
+  "REFRESH_TOKEN_MISSING",
+  "REFRESH_TOKEN_INVALID",
+  "REFRESH_TOKEN_EXPIRED",
+  "REFRESH_TOKEN_REUSED",
+  "REFRESH_FAILED",
+  "TAB_SIGNED_OUT",
+  "UNAUTHORIZED",
+  "ACCOUNT_DISABLED",
+  "COMPANY_SUSPENDED",
+  "COMPANY_ARCHIVED",
+  "COMPANY_DELETED",
+]);
 
 let token = "";
 let unauthorizedHandler = null;
 let refreshPromise = null;
 
-export function setToken(value) {
+function readStored(key) {
+  try {
+    return { readable: true, value: localStorage.getItem(key) || "" };
+  } catch {
+    return { readable: false, value: "" };
+  }
+}
+
+export function setToken(value, owner) {
   token = value || "";
   try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
+    if (token) {
+      // Write the owner first so sibling tabs see it when the token event arrives.
+      if (owner) localStorage.setItem(OWNER_KEY, String(owner));
+      localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(OWNER_KEY);
+    }
   } catch {
     /* ignore storage failures */
   }
 }
 
-export function loadToken() {
+export function setTokenOwner(owner) {
+  if (!owner) return;
   try {
-    token = localStorage.getItem(TOKEN_KEY) || "";
+    const next = String(owner);
+    if (localStorage.getItem(OWNER_KEY) !== next) localStorage.setItem(OWNER_KEY, next);
   } catch {
-    token = "";
+    /* ignore storage failures */
   }
+}
+
+export function getTokenOwner() {
+  return readStored(OWNER_KEY).value;
+}
+
+export function loadToken() {
+  token = readStored(TOKEN_KEY).value;
   return token;
 }
 
@@ -37,6 +80,13 @@ export function currentToken() {
 
 export function onUnauthorized(fn) {
   unauthorizedHandler = fn;
+}
+
+export function isSessionEndingError(err) {
+  if (!err) return false;
+  if (err.code === "REFRESH_FAILED" || err.code === "TAB_SIGNED_OUT") return true;
+  if (!err.status || err.status === 429 || err.status >= 500) return false;
+  return err.status === 401 || SESSION_END_CODES.has(err.code || "");
 }
 
 export function qs(params = {}) {
@@ -63,6 +113,11 @@ function authHeaders(extra = {}) {
   return { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...extra };
 }
 
+function canRefreshPath(path) {
+  const p = String(path || "").split("?")[0];
+  return !NO_REFRESH_PATHS.has(p);
+}
+
 async function parseError(res) {
   let body = {};
   try {
@@ -81,24 +136,75 @@ async function parseError(res) {
   return new ApiError(message, res.status, err?.code, body?.request_id || res.headers.get("X-Request-Id"), err?.details);
 }
 
-/** Try to rotate the refresh cookie and store a fresh access token. */
+async function rotateRefreshToken() {
+  let res;
+  try {
+    res = await fetch(`${BASE}/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+  } catch {
+    return {
+      ok: false,
+      error: new ApiError("Cannot reach the server. Check your connection and try again.", 0, "NETWORK"),
+    };
+  }
+  if (!res.ok) return { ok: false, error: await parseError(res) };
+  let body = null;
+  try {
+    body = await res.json();
+  } catch {
+    /* non-json response */
+  }
+  if (!body?.access_token) {
+    return {
+      ok: false,
+      error: new ApiError("Your session could not be restored. Please sign in again.", 401, "REFRESH_FAILED"),
+    };
+  }
+  setToken(body.access_token);
+  return { ok: true, token: body.access_token };
+}
+
+function performRefresh() {
+  const tokenAtStart = token;
+  const stored = readStored(TOKEN_KEY);
+  if (stored.readable) {
+    // Another tab refreshed (or signed in) while we waited for the lock.
+    if (stored.value && stored.value !== tokenAtStart) {
+      token = stored.value;
+      return Promise.resolve({ ok: true, token: stored.value, adopted: true });
+    }
+    // Another tab signed out while we waited for the lock.
+    if (!stored.value && tokenAtStart) {
+      return Promise.resolve({
+        ok: false,
+        error: new ApiError("You were signed out in another tab.", 401, "TAB_SIGNED_OUT"),
+      });
+    }
+  }
+  return rotateRefreshToken();
+}
+
+/**
+ * Try to rotate the refresh cookie and store a fresh access token.
+ * Resolves to { ok: true } or { ok: false, error } and never throws.
+ */
 export function refreshSession() {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
     try {
-      const res = await fetch(`${BASE}/auth/refresh`, {
-        method: "POST",
-        credentials: "include",
-        cache: "no-store",
-        headers: { Accept: "application/json" },
-      });
-      if (!res.ok) return false;
-      const body = await res.json();
-      if (!body?.access_token) return false;
-      setToken(body.access_token);
-      return true;
-    } catch {
-      return false;
+      if (typeof navigator !== "undefined" && navigator.locks?.request) {
+        return await navigator.locks.request(REFRESH_LOCK, () => performRefresh());
+      }
+      return await performRefresh();
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof ApiError ? err : new ApiError("Please sign in again.", 401, "REFRESH_FAILED"),
+      };
     } finally {
       refreshPromise = null;
     }
@@ -122,11 +228,21 @@ async function request(path, opts = {}, allowRetry = true) {
     throw new ApiError("Cannot reach the server. Check your connection and try again.", 0, "NETWORK");
   }
 
-  if (res.status === 401 && allowRetry && !path.startsWith("/auth/")) {
-    if (await refreshSession()) return request(path, opts, false);
-    if (unauthorizedHandler) unauthorizedHandler();
+  if (res.status === 401) {
+    if (allowRetry && canRefreshPath(path)) {
+      const refreshed = await refreshSession();
+      if (refreshed.ok) return request(path, opts, false);
+      // Offline, rate-limited or server hiccup: keep the session; the caller can retry.
+      if (isSessionEndingError(refreshed.error)) {
+        if (!opts.noAuthRedirect && unauthorizedHandler) unauthorizedHandler(refreshed.error);
+        throw refreshed.error;
+      }
+      throw refreshed.error || (await parseError(res));
+    }
+    const err = await parseError(res);
+    if (!opts.noAuthRedirect && unauthorizedHandler) unauthorizedHandler(err);
+    throw err;
   }
-  if (res.status === 401 && unauthorizedHandler && !opts.noAuthRedirect) unauthorizedHandler();
 
   if (!res.ok) throw await parseError(res);
   if (raw) return res;
@@ -158,11 +274,21 @@ async function getBlob(path, allowRetry = true) {
   try {
     res = await fetch(`${BASE}${path}`, { headers: authHeaders(), credentials: "include", cache: "no-store" });
   } catch {
-    throw new ApiError("Cannot reach the server.", 0, "NETWORK");
+    throw new ApiError("Cannot reach the server. Check your connection and try again.", 0, "NETWORK");
   }
-  if (res.status === 401 && allowRetry) {
-    if (await refreshSession()) return getBlob(path, false);
-    if (unauthorizedHandler) unauthorizedHandler();
+  if (res.status === 401) {
+    if (allowRetry) {
+      const refreshed = await refreshSession();
+      if (refreshed.ok) return getBlob(path, false);
+      if (isSessionEndingError(refreshed.error)) {
+        if (unauthorizedHandler) unauthorizedHandler(refreshed.error);
+        throw refreshed.error;
+      }
+      throw refreshed.error || (await parseError(res));
+    }
+    const err = await parseError(res);
+    if (unauthorizedHandler) unauthorizedHandler(err);
+    throw err;
   }
   if (!res.ok) throw await parseError(res);
   return res;

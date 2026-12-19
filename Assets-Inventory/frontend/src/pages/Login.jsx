@@ -1,27 +1,40 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useApp } from "../context.jsx";
 import { Icon } from "../ui.jsx";
 
 export default function Login() {
-  const { signIn, loginError, theme, toggleTheme } = useApp();
+  const { signIn, loginError, loginNotice, theme, toggleTheme } = useApp();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [companyCode, setCompanyCode] = useState("");
+  const [showCompanyCode, setShowCompanyCode] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const companyCodeRef = useRef(null);
+
+  useEffect(() => {
+    if (showCompanyCode) companyCodeRef.current?.focus();
+  }, [showCompanyCode]);
 
   const submit = async (e) => {
     e.preventDefault();
     setError("");
     const user = username.trim();
+    const code = companyCode.trim();
     if (!user || !password) {
       setError("Username and password are required.");
       return;
     }
     setBusy(true);
     try {
-      await signIn({ username: user, password });
+      await signIn({ username: user, companyCode: code || undefined, password });
     } catch (err) {
-      setError(err?.message || "Sign in failed");
+      if (err?.code === "COMPANY_CODE_REQUIRED") {
+        setShowCompanyCode(true);
+        setError(err.message || "This username is used in more than one company. Enter your company code to continue.");
+      } else {
+        setError(err?.message || "Sign in failed");
+      }
     } finally {
       setBusy(false);
     }
@@ -78,6 +91,11 @@ export default function Login() {
           <p className="eyebrow">WELCOME BACK</p>
           <h2>Sign in</h2>
           <p className="muted small">Use the username and password provided by your platform administrator.</p>
+          {loginNotice ? (
+            <div className="notice info login-notice" role="status">
+              {loginNotice}
+            </div>
+          ) : null}
           <div className="field">
             <label htmlFor="loginUsername">Username</label>
             <input
@@ -87,7 +105,10 @@ export default function Login() {
               autoComplete="username"
               placeholder="Your username"
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={(e) => {
+                setUsername(e.target.value);
+                if (error) setError("");
+              }}
               required
             />
           </div>
@@ -100,10 +121,45 @@ export default function Login() {
               autoComplete="current-password"
               placeholder="Your password"
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error) setError("");
+              }}
               required
             />
           </div>
+          {showCompanyCode ? (
+            <div className="field">
+              <label htmlFor="loginCompanyCode">Company code</label>
+              <input
+                id="loginCompanyCode"
+                ref={companyCodeRef}
+                name="companyCode"
+                type="text"
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                placeholder="Provided by your administrator"
+                value={companyCode}
+                onChange={(e) => {
+                  setCompanyCode(e.target.value);
+                  if (error) setError("");
+                }}
+              />
+              <small>Needed only when the same username exists in more than one company.</small>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="login-toggle"
+              onClick={() => {
+                setShowCompanyCode(true);
+                setError("");
+              }}
+            >
+              Username used in more than one company? Add company code
+            </button>
+          )}
           <div className="error-text" role="alert">
             {error || loginError || ""}
           </div>

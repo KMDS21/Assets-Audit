@@ -11,7 +11,8 @@ import request from "supertest";
 import type { Express } from "express";
 import { createApp } from "../backend/src/app.ts";
 import { clearLoginThrottle } from "../backend/src/modules/auth.ts";
-import { disconnectPrisma, getPrisma } from "../backend/src/lib/prisma.ts";
+import { disconnectPrisma, getPrisma, withSystemDb } from "../backend/src/lib/prisma.ts";
+import { sha256 } from "../backend/src/lib/password.ts";
 import { auth, binaryParser, dateOnly, expectErrorFormat, login, uniqueSuffix, type Session } from "./helpers.ts";
 
 type Json = Record<string, any>;
@@ -945,6 +946,22 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
 
     const logout = await request(app).post("/api/v1/auth/logout").set("Cookie", newCookie!);
     assert.equal(logout.status, 204);
+  });
+
+  await t.test("expired refresh token is reported as expired, not reused", async () => {
+    const fresh = await login(app, state.companyB!.code, `cmb${suffix.toLowerCase()}`, state.managerBPassword!);
+    const cookie = fresh.cookie!;
+    assert.ok(cookie);
+    const raw = decodeURIComponent(cookie.slice(cookie.indexOf("=") + 1));
+    await withSystemDb(async (tx) => {
+      await tx.refreshToken.updateMany({
+        where: { tokenHash: sha256(raw) },
+        data: { expiresAt: new Date(Date.now() - 60_000) },
+      });
+    });
+    const expired = await request(app).post("/api/v1/auth/refresh").set("Cookie", cookie);
+    assert.equal(expired.status, 401);
+    expectErrorFormat(expired.body, "REFRESH_TOKEN_EXPIRED");
   });
 
   await t.test("suspended company cannot sign in", async () => {
