@@ -7,6 +7,7 @@ import { authorizeCompany, type AccessContext } from "../lib/access.ts";
 import { buildAssetWhere } from "../lib/asset-query.ts";
 import { badRequest } from "../lib/errors.ts";
 import { ah, formatDateOnly, looksLikeUuid, paginationDefaults, query, todayUTC, addDays } from "../lib/http.ts";
+import { countAssignedLocations, listAssignedLocations } from "../lib/locations.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { movementInclude, serializeMovement } from "../lib/serializers.ts";
 import { attachmentHeaders, buildXlsx } from "../lib/tabular.ts";
@@ -103,12 +104,12 @@ export async function computeCompanySummary(
   const [assets, locations, categories, holdersCount, usersCount, assetsCount, locationsCount, locationScope] =
     await Promise.all([
       assetsQuery,
-      tx.location.findMany({ where: { companyId: company.id }, orderBy: { code: "asc" } }),
+      listAssignedLocations(tx, company.id),
       tx.assetCategory.findMany({ where: { companyId: company.id }, orderBy: { code: "asc" } }),
       tx.holder.count({ where: { companyId: company.id } }),
       tx.user.count({ where: { companyId: company.id } }),
       tx.asset.count({ where: { companyId: company.id, deletedAt: null } }),
-      tx.location.count({ where: { companyId: company.id } }),
+      countAssignedLocations(tx, company.id),
       Promise.resolve(null),
     ]);
   void locationScope;

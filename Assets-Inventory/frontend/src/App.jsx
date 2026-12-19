@@ -17,6 +17,7 @@ import Reports from "./pages/Reports.jsx";
 import Activity from "./pages/Activity.jsx";
 import ImportPage from "./pages/Import.jsx";
 import ProviderTeam from "./pages/ProviderTeam.jsx";
+import Locations from "./pages/Locations.jsx";
 import PlatformReports from "./pages/PlatformReports.jsx";
 import PlatformActivity from "./pages/PlatformActivity.jsx";
 
@@ -31,6 +32,7 @@ const PAGE_MODULES = {
   reports: Reports,
   activity: Activity,
   "provider-team": ProviderTeam,
+  locations: Locations,
   "platform-reports": PlatformReports,
   "platform-activity": PlatformActivity,
 };

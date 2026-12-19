@@ -51,8 +51,8 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     managerBPassword?: string;
   } = {};
 
-  async function addLocation(token: string, companyId: string, code: string, name: string) {
-    const res = await auth(request(app).post(`/api/v1/companies/${companyId}/locations`), token).send({ code, name });
+  async function addLocation(code: string, name: string, companyIds: string[] = []) {
+    const res = await auth(request(app).post("/api/v1/locations"), state.super!.token).send({ code, name, companyIds });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     return res.body as Json;
   }
@@ -164,11 +164,24 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
 
   await t.test("company setup: locations, categories and asset types", async () => {
     const token = state.manager!.token;
-    state.locationA = await addLocation(token, state.companyA!.id, "HQ", "Head Office");
-    state.locationA2 = await addLocation(token, state.companyA!.id, "BR1", "Branch Office");
-    state.locationB = await addLocation(token, state.companyB!.id, "HQ", "Head Office");
-    await addLocation(token, state.companyD!.id, "HQ", "Head Office");
-    await addLocation(token, state.companyP!.id, "HQ", "Head Office");
+    // One shared catalogue location assigned to several companies; each company uses it separately.
+    state.locationA = await addLocation("HQ", "Head Office", [
+      state.companyA!.id,
+      state.companyB!.id,
+      state.companyD!.id,
+      state.companyP!.id,
+    ]);
+    state.locationA2 = await addLocation("BR1", "Branch Office", [state.companyA!.id]);
+    state.locationB = state.locationA;
+    assert.equal(state.locationA.assignments.length, 4);
+    assert.equal(state.locationA2.assignments.length, 1);
+
+    const assignedB = await auth(
+      request(app).get(`/api/v1/companies/${state.companyB!.id}/locations`),
+      token,
+    );
+    assert.equal(assignedB.status, 200);
+    assert.ok((assignedB.body.items as Json[]).some((l) => l.id === state.locationA!.id));
 
     state.typeA = (await addCatalogue(token, state.companyA!.id, "Alpha")).type;
     state.typeB = (await addCatalogue(token, state.companyB!.id, "Beta")).type;
@@ -192,6 +205,237 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     ).send({ assetNumberPattern: "{COMPANY}/{CAT}" });
     assert.equal(invalid.status, 400);
     expectErrorFormat(invalid.body, "INVALID_NUMBER_PATTERN");
+  });
+
+  await t.test("shared location catalogue: super admin only and separate company use", async () => {
+    const superToken = state.super!.token;
+    const providerToken = state.manager!.token;
+
+    // Only the super admin reads or writes the shared catalogue.
+    const providerCreate = await auth(request(app).post("/api/v1/locations"), providerToken).send({
+      code: "PMX",
+      name: "Provider attempt",
+    });
+    assert.equal(providerCreate.status, 403);
+    expectErrorFormat(providerCreate.body, "SUPER_ADMIN_ONLY");
+
+    const providerAssign = await auth(
+      request(app).put(`/api/v1/locations/${state.locationA!.id}/companies`),
+      providerToken,
+    ).send({ assignments: [{ companyId: state.companyA!.id }] });
+    assert.equal(providerAssign.status, 403);
+    expectErrorFormat(providerAssign.body, "SUPER_ADMIN_ONLY");
+
+    const tempCm = await auth(
+      request(app).post(`/api/v1/companies/${state.companyA!.id}/users`),
+      providerToken,
+    ).send({ name: "Location Test Manager", username: `lcm${suffix.toLowerCase()}`, roleKey: "COMPANY_MANAGER" });
+    assert.equal(tempCm.status, 201, JSON.stringify(tempCm.body));
+    const tempCmSession = await login(app, state.companyA!.code, `lcm${suffix.toLowerCase()}`, tempCm.body.temp_password);
+    const tempAuditor = await auth(
+      request(app).post(`/api/v1/companies/${state.companyA!.id}/users`),
+      providerToken,
+    ).send({ name: "Location Test Auditor", username: `lau${suffix.toLowerCase()}`, roleKey: "COMPANY_AUDITOR" });
+    assert.equal(tempAuditor.status, 201, JSON.stringify(tempAuditor.body));
+    const tempAuditorSession = await login(
+      app,
+      state.companyA!.code,
+      `lau${suffix.toLowerCase()}`,
+      tempAuditor.body.temp_password,
+    );
+
+    for (const [label, token] of [
+      ["company manager", tempCmSession.token],
+      ["auditor", tempAuditorSession.token],
+    ] as const) {
+      const read = await auth(request(app).get("/api/v1/locations"), token);
+      assert.equal(read.status, 403, `${label} must not read the shared catalogue`);
+      expectErrorFormat(read.body);
+    }
+    // Provider managers also cannot create locations through the old company-scoped path.
+    const oldPath = await auth(
+      request(app).post(`/api/v1/companies/${state.companyA!.id}/locations`),
+      providerToken,
+    ).send({ code: "OLD", name: "Old endpoint" });
+    assert.equal(oldPath.status, 404);
+
+    const catalog = await auth(request(app).get("/api/v1/locations"), superToken);
+    assert.equal(catalog.status, 200);
+    const hqRow = (catalog.body.items as Json[]).find((l) => l.id === state.locationA!.id);
+    assert.ok(hqRow);
+    assert.deepEqual(
+      (hqRow.assignments as Json[]).map((a) => a.companyId).sort(),
+      [state.companyA!.id, state.companyB!.id, state.companyD!.id, state.companyP!.id].sort(),
+    );
+
+    // Codes are globally unique across the shared catalogue.
+    const duplicate = await auth(request(app).post("/api/v1/locations"), superToken).send({
+      code: "hq",
+      name: "Duplicate HQ",
+    });
+    assert.equal(duplicate.status, 409);
+    expectErrorFormat(duplicate.body, "LOCATION_CODE_TAKEN");
+
+    // Unassigned companies do not see the location; assigned companies use it independently.
+    const unassigned = await auth(
+      request(app).get(`/api/v1/companies/${state.companyC!.id}/locations`),
+      superToken,
+    );
+    assert.equal(unassigned.status, 200);
+    assert.equal((unassigned.body.items as Json[]).length, 0);
+
+    const sharedInB = await auth(
+      request(app).post(`/api/v1/companies/${state.companyB!.id}/assets`),
+      providerToken,
+    ).send({ name: "Beta shared HQ asset", typeId: state.typeB!.id, locationId: state.locationA!.id });
+    assert.equal(sharedInB.status, 201, JSON.stringify(sharedInB.body));
+    assert.equal(sharedInB.body.assetNumber, `${state.companyB!.code}/IT/LAP001`);
+    assert.equal(sharedInB.body.locationId, state.locationA!.id);
+
+    const locationOnlyA = await auth(
+      request(app).post(`/api/v1/companies/${state.companyB!.id}/assets`),
+      providerToken,
+    ).send({ name: "Beta wrong location", typeId: state.typeB!.id, locationId: state.locationA2!.id });
+    assert.equal(locationOnlyA.status, 400);
+    expectErrorFormat(locationOnlyA.body, "LOCATION_NOT_FOUND");
+
+    // Catalogue edits propagate to every assigned company.
+    const renamed = await auth(request(app).patch(`/api/v1/locations/${state.locationA2!.id}`), superToken).send({
+      name: "Branch Office Updated",
+    });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    const listA = await auth(
+      request(app).get(`/api/v1/companies/${state.companyA!.id}/locations`),
+      providerToken,
+    );
+    assert.equal(listA.status, 200);
+    const br1A = (listA.body.items as Json[]).find((l) => l.id === state.locationA2!.id);
+    assert.equal(br1A?.name, "Branch Office Updated");
+
+    const listB = await auth(
+      request(app).get(`/api/v1/companies/${state.companyB!.id}/locations`),
+      providerToken,
+    );
+    assert.equal(listB.status, 200);
+    assert.ok(!(listB.body.items as Json[]).some((l) => l.id === state.locationA2!.id));
+
+    // Per-company activity flag: an inactive assignment hides use in that company only.
+    const toggleOff = await auth(
+      request(app).put(`/api/v1/locations/${state.locationA!.id}/companies`),
+      superToken,
+    ).send({
+      assignments: [
+        { companyId: state.companyA!.id, isActive: true },
+        { companyId: state.companyB!.id, isActive: true },
+        { companyId: state.companyD!.id, isActive: true },
+        { companyId: state.companyP!.id, isActive: false },
+      ],
+    });
+    assert.equal(toggleOff.status, 200, JSON.stringify(toggleOff.body));
+    const pLocations = await auth(
+      request(app).get(`/api/v1/companies/${state.companyP!.id}/locations`),
+      providerToken,
+    );
+    assert.equal(pLocations.status, 200);
+    const hqInP = (pLocations.body.items as Json[]).find((l) => l.id === state.locationA!.id);
+    assert.equal(hqInP?.isActive, false);
+    const aLocations = await auth(
+      request(app).get(`/api/v1/companies/${state.companyA!.id}/locations`),
+      providerToken,
+    );
+    const hqInA = (aLocations.body.items as Json[]).find((l) => l.id === state.locationA!.id);
+    assert.equal(hqInA?.isActive, true);
+    const inactiveP = await auth(
+      request(app).post(`/api/v1/companies/${state.companyP!.id}/assets`),
+      providerToken,
+    ).send({ name: "Inactive location asset", typeId: state.typeP!.id, locationId: state.locationA!.id });
+    assert.equal(inactiveP.status, 400);
+    expectErrorFormat(inactiveP.body, "LOCATION_INACTIVE");
+
+    const toggleOn = await auth(
+      request(app).put(`/api/v1/locations/${state.locationA!.id}/companies`),
+      superToken,
+    ).send({
+      assignments: [
+        { companyId: state.companyA!.id, isActive: true },
+        { companyId: state.companyB!.id, isActive: true },
+        { companyId: state.companyD!.id, isActive: true },
+        { companyId: state.companyP!.id, isActive: true },
+      ],
+    });
+    assert.equal(toggleOn.status, 200, JSON.stringify(toggleOn.body));
+
+    // Location limit applies per company when assigning a shared location.
+    const limited = await createCompany(superToken, `L${suffix}`, "Location Limit Co", { maxLocations: 1 });
+    const limitedLoc = await addLocation(`LM${suffix}`, "Limited Location", [limited.id]);
+    assert.ok(limitedLoc.id);
+    const overLimit = await auth(request(app).post("/api/v1/locations"), superToken).send({
+      code: `LX${suffix}`,
+      name: "Over limit location",
+      companyIds: [limited.id],
+    });
+    assert.equal(overLimit.status, 409);
+    expectErrorFormat(overLimit.body, "LOCATION_LIMIT");
+    const overLimitAssign = await auth(
+      request(app).put(`/api/v1/locations/${state.locationA!.id}/companies`),
+      superToken,
+    ).send({
+      assignments: [
+        { companyId: state.companyA!.id },
+        { companyId: state.companyB!.id },
+        { companyId: state.companyD!.id },
+        { companyId: state.companyP!.id },
+        { companyId: limited.id },
+      ],
+    });
+    assert.equal(overLimitAssign.status, 409);
+    expectErrorFormat(overLimitAssign.body, "LOCATION_LIMIT");
+
+    // Unassigning or deleting is blocked while a company still has assets at that location.
+    const inUseCompany = await createCompany(providerToken, `U${suffix}`, "In Use Location Co", { maxLocations: 2 });
+    const inUseLoc = await addLocation(`UR${suffix}`, "In Use Location", [inUseCompany.id]);
+    const inUseCatalogue = await addCatalogue(providerToken, inUseCompany.id, "InUse");
+    const inUseAsset = await auth(
+      request(app).post(`/api/v1/companies/${inUseCompany.id}/assets`),
+      providerToken,
+    ).send({ name: "Location holder asset", typeId: inUseCatalogue.type.id, locationId: inUseLoc.id });
+    assert.equal(inUseAsset.status, 201, JSON.stringify(inUseAsset.body));
+
+    const unassignInUse = await auth(
+      request(app).put(`/api/v1/locations/${inUseLoc.id}/companies`),
+      superToken,
+    ).send({ assignments: [] });
+    assert.equal(unassignInUse.status, 409);
+    expectErrorFormat(unassignInUse.body, "LOCATION_IN_USE");
+
+    const deleteInUse = await auth(request(app).delete(`/api/v1/locations/${inUseLoc.id}`), superToken);
+    assert.equal(deleteInUse.status, 409);
+    expectErrorFormat(deleteInUse.body, "LOCATION_IN_USE");
+
+    // An unused assignment can be removed, and an unused catalogue location can be soft deleted.
+    const unassignClean = await auth(
+      request(app).put(`/api/v1/locations/${limitedLoc.id}/companies`),
+      superToken,
+    ).send({ assignments: [] });
+    assert.equal(unassignClean.status, 200, JSON.stringify(unassignClean.body));
+    assert.equal((unassignClean.body.assignments as Json[]).length, 0);
+    const limitedList = await auth(
+      request(app).get(`/api/v1/companies/${limited.id}/locations`),
+      superToken,
+    );
+    assert.equal(limitedList.status, 200);
+    assert.equal((limitedList.body.items as Json[]).length, 0);
+
+    const deleted = await auth(request(app).delete(`/api/v1/locations/${limitedLoc.id}`), superToken);
+    assert.equal(deleted.status, 204);
+    const catalogAfterDelete = await auth(request(app).get("/api/v1/locations"), superToken);
+    assert.equal(catalogAfterDelete.status, 200);
+    assert.ok(!(catalogAfterDelete.body.items as Json[]).some((l) => l.id === limitedLoc.id));
+    const patchDeleted = await auth(
+      request(app).patch(`/api/v1/locations/${limitedLoc.id}`),
+      superToken,
+    ).send({ name: "Gone" });
+    assert.equal(patchDeleted.status, 404);
   });
 
   await t.test("accounts and roles: company manager creates auditors only", async () => {

@@ -108,7 +108,22 @@ export const locationSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+export const locationCreateSchema = locationSchema.extend({
+  companyIds: z.array(uuidSchema).max(500).optional(),
+});
+
 export const locationUpdateSchema = locationSchema.partial();
+
+export const locationCompaniesSchema = z.object({
+  assignments: z
+    .array(
+      z.object({
+        companyId: uuidSchema,
+        isActive: z.boolean().optional().default(true),
+      }),
+    )
+    .max(500),
+});
 
 export const categorySchema = z.object({
   code: requiredCode("Category code", 20),

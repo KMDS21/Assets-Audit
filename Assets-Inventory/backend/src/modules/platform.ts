@@ -26,7 +26,7 @@ export function platformRouter(): Router {
             where: { deletedAt: null },
             select: { companyId: true, hasWarranty: true, warrantyEnd: true },
           }),
-          tx.location.count(),
+          tx.companyLocation.count({ where: { company: { deletedAt: null }, location: { deletedAt: null } } }),
           tx.user.count({ where: { userType: "PROVIDER", role: { key: "PROVIDER_MANAGER" }, deletedAt: null } }),
         ]);
 
@@ -40,7 +40,11 @@ export function platformRouter(): Router {
         const [userGroups, holderGroups, locationGroups] = await Promise.all([
           tx.user.groupBy({ by: ["companyId"], where: { companyId: { not: null } }, _count: { _all: true } }),
           tx.holder.groupBy({ by: ["companyId"], _count: { _all: true } }),
-          tx.location.groupBy({ by: ["companyId"], _count: { _all: true } }),
+          tx.companyLocation.groupBy({
+            by: ["companyId"],
+            where: { location: { deletedAt: null } },
+            _count: { _all: true },
+          }),
         ]);
         for (const g of userGroups) {
           if (g.companyId) {

@@ -90,6 +90,17 @@
   border-bottom: 1px solid var(--border);
 }
 
+.panel-note {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--primary-border);
+  border-radius: 10px;
+  background: var(--primary-soft);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .check-line {
   display: flex;
   align-items: flex-start;

@@ -22,8 +22,6 @@ import {
   companyStatusSchema,
   companyUpdateSchema,
   featuresUpdateSchema,
-  locationSchema,
-  locationUpdateSchema,
   numberingPreviewSchema,
   parsePattern,
   rolePermissionsSchema,
@@ -36,13 +34,13 @@ import { accessibleCompanyIds, authorizeCompany } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
 import { badRequest, conflict, forbidden, notFound } from "../lib/errors.ts";
 import { ah, body, query, uuidParam } from "../lib/http.ts";
+import { countAssignedLocations } from "../lib/locations.ts";
 import { previewNumbering, validatePatternOrThrow } from "../lib/numbering-service.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import {
   serializeAssetType,
   serializeCategory,
   serializeCompany,
-  serializeLocation,
   serializeRole,
 } from "../lib/serializers.ts";
 import { requireAuth, requirePermission, requirePlatform, requireSuperAdmin } from "../middleware/auth.ts";
@@ -99,7 +97,7 @@ async function companyCounts(tx: Db, companyId: string) {
   const [users, assets, locations, holders] = await Promise.all([
     tx.user.count({ where: { companyId } }),
     tx.asset.count({ where: { companyId, deletedAt: null } }),
-    tx.location.count({ where: { companyId } }),
+    countAssignedLocations(tx, companyId),
     tx.holder.count({ where: { companyId } }),
   ]);
   return { users, assets, locations, holders };
@@ -158,7 +156,7 @@ export function companiesRouter(): Router {
               select: {
                 users: true,
                 assets: { where: { deletedAt: null } },
-                locations: true,
+                locationAssignments: { where: { location: { deletedAt: null } } },
                 holders: true,
               },
             },
@@ -169,7 +167,7 @@ export function companiesRouter(): Router {
           counts: {
             users: c._count.users,
             assets: c._count.assets,
-            locations: c._count.locations,
+            locations: c._count.locationAssignments,
             holders: c._count.holders,
           },
         }));
@@ -382,146 +380,6 @@ export function companiesRouter(): Router {
           entityLabel: company.code,
           summary: `Deleted company ${company.name}`,
           details: { code: company.code, previousStatus: company.status },
-        });
-      });
-      res.status(204).send();
-    }),
-  );
-
-  /* ---------------- Locations ---------------- */
-
-  router.get(
-    "/companies/:companyId/locations",
-    requirePlatform,
-    requirePermission("locations_manage", "companies_manage"),
-    ah(async (req, res) => {
-      const actor = req.actor!;
-      const companyId = uuidParam(req.params.companyId, "Company");
-      const items = await withScopedDb(actor, async (tx) => {
-        await authorizeCompany(tx, actor, companyId);
-        const rows = await tx.location.findMany({ where: { companyId }, orderBy: { code: "asc" } });
-        return rows.map(serializeLocation);
-      });
-      res.json({ items });
-    }),
-  );
-
-  router.post(
-    "/companies/:companyId/locations",
-    requirePlatform,
-    requirePermission("locations_manage"),
-    ah(async (req, res) => {
-      const actor = req.actor!;
-      const companyId = uuidParam(req.params.companyId, "Company");
-      const input = body(locationSchema, req);
-      const code = input.code.trim().toUpperCase();
-      const created = await withScopedDb(actor, async (tx) => {
-        const company = await authorizeCompany(tx, actor, companyId);
-        const count = await tx.location.count({ where: { companyId: company.id } });
-        if (count >= company.maxLocations) {
-          throw conflict("This company has reached its location limit.", "LOCATION_LIMIT");
-        }
-        const clash = await tx.location.findFirst({
-          where: { companyId: company.id, code: { equals: code, mode: "insensitive" } },
-        });
-        if (clash) throw conflict("A location with that code already exists.", "LOCATION_CODE_TAKEN");
-        const loc = await tx.location.create({
-          data: {
-            companyId: company.id,
-            code,
-            name: input.name,
-            address: input.address ?? null,
-            isActive: input.isActive ?? true,
-          },
-        });
-        await writeAudit(tx, {
-          companyId: company.id,
-          actor: auditActor(actor),
-          action: "location_created",
-          entityType: "location",
-          entityId: loc.id,
-          entityLabel: loc.code,
-          summary: `Created location ${loc.name}`,
-        });
-        return serializeLocation(loc);
-      });
-      res.status(201).json(created);
-    }),
-  );
-
-  router.patch(
-    "/companies/:companyId/locations/:locationId",
-    requirePlatform,
-    requirePermission("locations_manage"),
-    ah(async (req, res) => {
-      const actor = req.actor!;
-      const companyId = uuidParam(req.params.companyId, "Company");
-      const locationId = uuidParam(req.params.locationId, "Location");
-      const input = body(locationUpdateSchema, req);
-      const updated = await withScopedDb(actor, async (tx) => {
-        const company = await authorizeCompany(tx, actor, companyId);
-        const loc = await tx.location.findFirst({ where: { id: locationId, companyId: company.id } });
-        if (!loc) throw notFound("Location not found.");
-        let code = loc.code;
-        if (input.code !== undefined) {
-          code = input.code.trim().toUpperCase();
-          const clash = await tx.location.findFirst({
-            where: {
-              companyId: company.id,
-              code: { equals: code, mode: "insensitive" },
-              NOT: { id: loc.id },
-            },
-          });
-          if (clash) throw conflict("A location with that code already exists.", "LOCATION_CODE_TAKEN");
-        }
-        const updatedLoc = await tx.location.update({
-          where: { id: loc.id },
-          data: {
-            ...(input.code !== undefined ? { code } : {}),
-            ...(input.name !== undefined ? { name: input.name } : {}),
-            ...(input.address !== undefined ? { address: input.address ?? null } : {}),
-            ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
-          },
-        });
-        await writeAudit(tx, {
-          companyId: company.id,
-          actor: auditActor(actor),
-          action: "location_updated",
-          entityType: "location",
-          entityId: loc.id,
-          entityLabel: updatedLoc.code,
-          summary: `Updated location ${updatedLoc.name}`,
-          details: input,
-        });
-        return serializeLocation(updatedLoc);
-      });
-      res.json(updated);
-    }),
-  );
-
-  router.delete(
-    "/companies/:companyId/locations/:locationId",
-    requirePlatform,
-    requirePermission("locations_manage"),
-    ah(async (req, res) => {
-      const actor = req.actor!;
-      const companyId = uuidParam(req.params.companyId, "Company");
-      const locationId = uuidParam(req.params.locationId, "Location");
-      await withScopedDb(actor, async (tx) => {
-        const company = await authorizeCompany(tx, actor, companyId);
-        const loc = await tx.location.findFirst({ where: { id: locationId, companyId: company.id } });
-        if (!loc) throw notFound("Location not found.");
-        const assets = await tx.asset.count({ where: { locationId: loc.id, deletedAt: null } });
-        if (assets > 0) throw conflict("This location still holds assets.", "LOCATION_IN_USE");
-        await tx.location.delete({ where: { id: loc.id } });
-        await writeAudit(tx, {
-          companyId: company.id,
-          actor: auditActor(actor),
-          action: "location_deleted",
-          entityType: "location",
-          entityId: loc.id,
-          entityLabel: loc.code,
-          summary: `Deleted location ${loc.name}`,
         });
       });
       res.status(204).send();

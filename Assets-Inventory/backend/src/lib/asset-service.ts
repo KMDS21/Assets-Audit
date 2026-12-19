@@ -7,6 +7,7 @@ import { authorizeCompany } from "./access.ts";
 import { writeAudit } from "./audit.ts";
 import { badRequest, conflict, notFound } from "./errors.ts";
 import { formatDateOnly, parseDateOnly } from "./http.ts";
+import { findAssignedLocation } from "./locations.ts";
 import { generateAssetNumber, bumpSeriesFromLegacyNumber } from "./numbering-service.ts";
 import { randomPublicId } from "./password.ts";
 import type { Db } from "./prisma.ts";
@@ -101,7 +102,7 @@ export async function createAssetCore(
       where: { id: input.typeId, category: { companyId: company.id } },
       include: { category: true },
     }),
-    tx.location.findFirst({ where: { id: input.locationId, companyId: company.id } }),
+    findAssignedLocation(tx, company.id, input.locationId),
   ]);
   if (assetCount >= company.maxAssets) {
     throw conflict("This company has reached its asset limit.", "ASSET_LIMIT");

@@ -54,7 +54,6 @@ export function serializeCompany(company: {
 
 export function serializeLocation(loc: {
   id: string;
-  companyId: string;
   code: string;
   name: string;
   address: string | null;
@@ -64,7 +63,6 @@ export function serializeLocation(loc: {
 }) {
   return {
     id: loc.id,
-    companyId: loc.companyId,
     code: loc.code,
     name: loc.name,
     address: loc.address,

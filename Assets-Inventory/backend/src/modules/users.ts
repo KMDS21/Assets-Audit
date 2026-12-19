@@ -13,6 +13,7 @@ import { authorizeCompany, type AccessContext } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
 import { badRequest, conflict, forbidden, notFound } from "../lib/errors.ts";
 import { ah, body, uuidParam } from "../lib/http.ts";
+import { findAssignedLocation } from "../lib/locations.ts";
 import { generateTempPassword, hashPassword } from "../lib/password.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { serializeUser } from "../lib/serializers.ts";
@@ -53,14 +54,13 @@ async function findCompanyRole(tx: Db, companyId: string, key: CompanyRoleKey): 
 async function validateLocationIds(tx: Db, companyId: string, ids: string[] | undefined): Promise<string[]> {
   if (!ids || !ids.length) return [];
   const unique = [...new Set(ids)];
-  const found = await tx.location.findMany({
-    where: { companyId, id: { in: unique } },
-    select: { id: true },
-  });
-  if (found.length !== unique.length) {
-    throw badRequest("One or more locations do not belong to this company.", "LOCATION_NOT_FOUND", {
-      field: "locationIds",
-    });
+  for (const locationId of unique) {
+    const found = await findAssignedLocation(tx, companyId, locationId);
+    if (!found) {
+      throw badRequest("One or more locations do not belong to this company.", "LOCATION_NOT_FOUND", {
+        field: "locationIds",
+      });
+    }
   }
   return unique;
 }

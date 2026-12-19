@@ -3,6 +3,7 @@ import { api } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, Modal, PageHead, Tabs, humanize } from "../ui.jsx";
 import { EmptyPanel, ErrorPanel, LoadingPanel, useApi } from "../backend-ui.jsx";
+import { LocationsCatalog } from "./Locations.jsx";
 
 function SimpleModal({ open, title, sub, onClose, onSubmit, submitLabel = "Save", children, busy, error }) {
   return (
@@ -28,90 +29,55 @@ function SimpleModal({ open, title, sub, onClose, onSubmit, submitLabel = "Save"
 }
 
 function LocationsTab({ companyId, onChange }) {
-  const { toast, confirm } = useApp();
-  const list = useApi(() => api(`/companies/${companyId}/locations`), [companyId]);
-  const [modal, setModal] = useState(null);
-  const [form, setForm] = useState({ code: "", name: "", address: "", isActive: true });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const { session, activeCompany } = useApp();
+  const isSuperAdmin = session?.roleKey === "SUPER_ADMIN";
+  const list = useApi(
+    () => (isSuperAdmin ? Promise.resolve({ items: [] }) : api(`/companies/${companyId}/locations`)),
+    [companyId, isSuperAdmin],
+  );
 
-  const open = (location) => {
-    setModal(location || { new: true });
-    setForm({ code: location?.code || "", name: location?.name || "", address: location?.address || "", isActive: location?.isActive ?? true });
-    setError("");
-  };
-
-  const submit = async (e) => {
-    e.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      if (modal?.new) {
-        await api(`/companies/${companyId}/locations`, { method: "POST", body: { code: form.code, name: form.name, address: form.address || undefined } });
-        toast("Location created");
-      } else {
-        await api(`/companies/${companyId}/locations/${modal.id}`, { method: "PATCH", body: { ...form, address: form.address || null } });
-        toast("Location updated");
-      }
-      setModal(null);
-      list.reload();
-      onChange?.();
-    } catch (err) {
-      setError(err?.message || "The location could not be saved.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async (l) => {
-    const ok = await confirm({ title: `Delete ${l.name}?`, message: "Locations still used by assets cannot be deleted.", danger: true, confirmText: "Delete" });
-    if (!ok) return;
-    try {
-      await api(`/companies/${companyId}/locations/${l.id}`, { method: "DELETE" });
-      toast("Location deleted");
-      list.reload();
-      onChange?.();
-    } catch (err) {
-      toast(err?.message || "The location could not be deleted.", "error");
-    }
-  };
+  if (isSuperAdmin) {
+    return (
+      <>
+        <div className="panel-note">
+          Changes to the shared catalogue apply to every company using a location. Use <b>Companies</b> on a location to choose which companies it belongs to.
+        </div>
+        <LocationsCatalog defaultCompanyId={companyId} onChange={onChange} embedded />
+      </>
+    );
+  }
 
   return (
-    <>
-      <section className="panel">
-        <div className="panel-head">
-          <div><h3>Locations</h3><p>Every asset belongs to one company location.</p></div>
-          <button type="button" className="btn primary sm" onClick={() => open(null)}><Icon name="plus" size={15} /> Add location</button>
+    <section className="panel">
+      <div className="panel-head">
+        <div>
+          <h3>Assigned locations</h3>
+          <p>
+            The shared location catalogue is managed by the super admin. These locations are assigned to {activeCompany?.name || "this company"}; each company uses them separately.
+          </p>
         </div>
-        {list.loading ? <LoadingPanel /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
-          <div className="table-wrap">
-            <table className="data">
-              <thead><tr><th>Code</th><th>Name</th><th>Address</th><th>Status</th><th aria-label="Actions" /></tr></thead>
-              <tbody>
-                {(list.data?.items || []).map((l) => (
-                  <tr key={l.id}>
-                    <td className="mono">{l.code}</td>
-                    <td><b>{l.name}</b></td>
-                    <td>{l.address || "—"}</td>
-                    <td><span className={`pill ${l.isActive ? "green" : "gray"}`}>{l.isActive ? "Active" : "Inactive"}</span></td>
-                    <td><div className="toolbar-inline table-actions"><button type="button" className="btn sm subtle" onClick={() => open(l)}>Edit</button><button type="button" className="btn sm ghost" onClick={() => remove(l)}>Delete</button></div></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {!(list.data?.items || []).length ? <div className="empty small">No locations yet.</div> : null}
-          </div>
-        )}
-      </section>
-      <SimpleModal open={Boolean(modal)} title={modal?.new ? "Add location" : "Edit location"} onClose={() => setModal(null)} onSubmit={submit} busy={busy} error={error}>
-        <div className="form-grid two">
-          <div className="field"><label>Code *</label><input value={form.code} onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))} maxLength={20} required /></div>
-          <div className="field"><label>Name *</label><input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} maxLength={160} required /></div>
-          <div className="field full"><label>Address</label><input value={form.address} onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))} maxLength={300} /></div>
-          {!modal?.new ? <div className="field"><label>Status</label><select value={form.isActive ? "1" : "0"} onChange={(e) => setForm((f) => ({ ...f, isActive: e.target.value === "1" }))}><option value="1">Active</option><option value="0">Inactive</option></select></div> : null}
+      </div>
+      {list.loading ? <LoadingPanel /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+        <div className="table-wrap">
+          <table className="data">
+            <thead><tr><th>Code</th><th>Name</th><th>Address</th><th>Status</th></tr></thead>
+            <tbody>
+              {(list.data?.items || []).map((l) => (
+                <tr key={l.id}>
+                  <td className="mono">{l.code}</td>
+                  <td><b>{l.name}</b></td>
+                  <td>{l.address || "—"}</td>
+                  <td><span className={`pill ${l.isActive ? "green" : "gray"}`}>{l.isActive ? "Active" : "Inactive"}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!(list.data?.items || []).length ? (
+            <div className="empty small">No locations are assigned to this company yet. Ask the super admin to assign one.</div>
+          ) : null}
         </div>
-      </SimpleModal>
-    </>
+      )}
+    </section>
   );
 }
 

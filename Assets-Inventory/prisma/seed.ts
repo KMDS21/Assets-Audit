@@ -157,13 +157,6 @@ async function ensureDemoCompany(
     });
     await ensureCompanyRoles(tx, company.id);
     await ensureCompanyFeatures(tx, company.id);
-    await tx.location.createMany({
-      data: [
-        { companyId: company.id, code: "HQ", name: "Head Office", address: "Main Street" },
-        { companyId: company.id, code: "BR1", name: "Branch Office" },
-      ],
-      skipDuplicates: true,
-    });
     const it = await tx.assetCategory.create({
       data: { companyId: company.id, code: "IT", name: "IT Equipment" },
     });
@@ -177,6 +170,26 @@ async function ensureDemoCompany(
       data: { companyId: company.id, code: "FUR", name: "Furniture", numberingPattern: "{CAT}-{SEQ:5}" },
     });
     await tx.assetType.create({ data: { categoryId: furniture.id, code: "DSK", name: "Desk" } });
+  }
+  // Demo locations live in the shared catalogue and are assigned to each demo company.
+  const locationDefs = [
+    { code: "HQ", name: "Head Office", address: "Main Street" },
+    { code: "BR1", name: "Branch Office", address: null },
+  ];
+  for (const def of locationDefs) {
+    let location = await tx.location.findFirst({
+      where: { code: { equals: def.code, mode: "insensitive" }, deletedAt: null },
+    });
+    if (!location) {
+      location = await tx.location.create({
+        data: { code: def.code, name: def.name, address: def.address },
+      });
+    }
+    await tx.companyLocation.upsert({
+      where: { companyId_locationId: { companyId: company.id, locationId: location.id } },
+      create: { companyId: company.id, locationId: location.id },
+      update: {},
+    });
   }
   if (args.managerId) {
     await tx.managerAssignment.upsert({

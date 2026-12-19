@@ -36,6 +36,7 @@ export function getNav(session, activeCompany) {
     const items = [{ key: "companies", label: "Companies", icon: "platform", show: true }];
     if (session.roleKey === "SUPER_ADMIN") {
       items.push({ key: "provider-team", label: "Provider team", icon: "users", show: session.can("providers_manage") });
+      items.push({ key: "locations", label: "Locations", icon: "location", show: session.can("locations_manage") });
       if (!activeCompany) {
         items.push(
           { key: "platform-reports", label: "Reports", icon: "reports", show: true },

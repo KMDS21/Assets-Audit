@@ -64,7 +64,7 @@ model Company {
   roles              Role[]
   features           CompanyFeature[]
   managerAssignments ManagerAssignment[]
-  locations          Location[]
+  locationAssignments CompanyLocation[]
   categories         AssetCategory[]
   numberSeries       NumberSeries[]
   holders            Holder[]
@@ -214,24 +214,41 @@ model RefreshToken {
   @@map("refresh_tokens")
 }
 
+/// Shared location catalogue. A location is created once by the super admin and
+/// assigned to companies through CompanyLocation; each company uses it separately.
 model Location {
-  id            String          @id @default(uuid()) @db.Uuid
-  companyId     String          @db.Uuid
-  code          String
-  name          String
-  address       String?
-  isActive      Boolean         @default(true)
-  createdAt     DateTime        @default(now())
-  updatedAt     DateTime        @updatedAt
-  company       Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  userLocations UserLocation[]
-  assets        Asset[]
-  movementsFrom AssetMovement[] @relation("MovementFromLocation")
-  movementsTo   AssetMovement[] @relation("MovementToLocation")
+  id                 String            @id @default(uuid()) @db.Uuid
+  code               String
+  name               String
+  address            String?
+  isActive           Boolean           @default(true)
+  deletedAt          DateTime?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  companyAssignments CompanyLocation[]
+  userLocations      UserLocation[]
+  assets             Asset[]
+  movementsFrom      AssetMovement[]   @relation("MovementFromLocation")
+  movementsTo        AssetMovement[]   @relation("MovementToLocation")
 
-  @@unique([companyId, code])
-  @@index([companyId])
+  @@index([deletedAt])
   @@map("locations")
+}
+
+/// Per-company assignment of a shared location. Assets, movements, user scopes
+/// and location limits remain company-scoped and independent from other companies.
+model CompanyLocation {
+  companyId  String   @db.Uuid
+  locationId String   @db.Uuid
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  company    Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  location   Location @relation(fields: [locationId], references: [id], onDelete: Cascade)
+
+  @@id([companyId, locationId])
+  @@index([locationId])
+  @@map("company_locations")
 }
 
 model AssetCategory {

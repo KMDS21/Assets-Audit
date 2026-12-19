@@ -25,6 +25,7 @@ import {
 } from "../lib/asset-service.ts";
 import { badRequest, conflict, notFound } from "../lib/errors.ts";
 import { ah, body, parseDateOnly, query, uuidParam } from "../lib/http.ts";
+import { findAssignedLocation } from "../lib/locations.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import {
   assetInclude,
@@ -172,9 +173,7 @@ export function assetsRouter(): Router {
           if (asset.status === "DISPOSED" || newStatus === "DISPOSED") {
             throw conflict("A disposed asset cannot change location.", "ASSET_DISPOSED");
           }
-          const loc = await tx.location.findFirst({
-            where: { id: input.locationId, companyId: company.id },
-          });
+          const loc = await findAssignedLocation(tx, company.id, input.locationId);
           if (!loc) throw badRequest("Select a valid location.", "LOCATION_NOT_FOUND", { field: "locationId" });
           if (!loc.isActive) throw badRequest("Select an active location.", "LOCATION_INACTIVE", { field: "locationId" });
           newLocationId = loc.id;
@@ -475,7 +474,7 @@ export function assetsRouter(): Router {
         const asset = await loadAssetForActor(tx, actor, id);
         const company = await authorizeCompany(tx, actor, asset.companyId);
         if (asset.status === "DISPOSED") throw conflict("A disposed asset cannot change location.", "ASSET_DISPOSED");
-        const target = await tx.location.findFirst({ where: { id: input.locationId, companyId: company.id } });
+        const target = await findAssignedLocation(tx, company.id, input.locationId);
         if (!target) throw badRequest("Select a valid location.", "LOCATION_NOT_FOUND", { field: "locationId" });
         if (!target.isActive) throw badRequest("Select an active location.", "LOCATION_INACTIVE", { field: "locationId" });
         if (target.id === asset.locationId) throw conflict("The asset is already at that location.", "SAME_LOCATION");

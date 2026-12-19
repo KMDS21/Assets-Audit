@@ -14,6 +14,7 @@ import { generalLimiter } from "./middleware/rateLimit.ts";
 import { authRouter, meRouter } from "./modules/auth.ts";
 import { providerRouter } from "./modules/provider.ts";
 import { companiesRouter } from "./modules/companies.ts";
+import { locationsRouter } from "./modules/locations.ts";
 import { usersRouter } from "./modules/users.ts";
 import { holdersRouter } from "./modules/holders.ts";
 import { labelsRouter, qrPublicRouter } from "./modules/labels.ts";
@@ -100,6 +101,7 @@ export function createApp(): Express {
   // Public QR endpoints first: later routers apply requireAuth to their mounted paths.
   api.use(qrPublicRouter());
   api.use("/provider", providerRouter());
+  api.use(locationsRouter());
   api.use(companiesRouter());
   api.use(usersRouter());
   api.use(holdersRouter());
