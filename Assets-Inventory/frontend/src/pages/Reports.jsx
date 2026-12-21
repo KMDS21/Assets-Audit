@@ -67,7 +67,7 @@ export default function Reports() {
         {can("export") ? (
           <>
             <DownloadButton path={`/reports/summary.xlsx${exportQs}`} filename="company-summary.xlsx" label="Summary XLSX" className="btn subtle" />
-            <DownloadButton path={`/reports/warranty.xlsx${exportQs}`} filename="warranty-report.xlsx" label="Warranty XLSX" className="btn subtle" />
+            <DownloadButton path={`/reports/summary.pdf${exportQs}`} filename="company-summary.pdf" label="Summary PDF" className="btn subtle" />
           </>
         ) : null}
       </PageHead>

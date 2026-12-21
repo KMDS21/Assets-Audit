@@ -2,9 +2,9 @@
 import { Router } from "express";
 import {
   getSummary,
+  getSummaryPdf,
   getSummaryXlsx,
   getWarranty,
-  getWarrantyXlsx,
 } from "../controllers/reports.controller.ts";
 import { ah } from "../lib/http.ts";
 import { requireAuth, requireFeature, requirePermission } from "../middleware/auth.ts";
@@ -17,9 +17,9 @@ export function reportsRouter(): Router {
   router.get("/reports/summary", requirePermission("reports_view"), ah(getSummary));
   router.get("/reports/summary.xlsx", requirePermission("reports_view", "export"), ah(getSummaryXlsx));
   router.get("/reports/summary/export.xlsx", requirePermission("reports_view", "export"), ah(getSummaryXlsx));
+  router.get("/reports/summary.pdf", requirePermission("reports_view", "export"), ah(getSummaryPdf));
+  router.get("/reports/summary/export.pdf", requirePermission("reports_view", "export"), ah(getSummaryPdf));
   router.get("/reports/warranty", requirePermission("reports_view"), ah(getWarranty));
-  router.get("/reports/warranty.xlsx", requirePermission("reports_view", "export"), ah(getWarrantyXlsx));
-  router.get("/reports/warranty/export.xlsx", requirePermission("reports_view", "export"), ah(getWarrantyXlsx));
 
   return router;
 }

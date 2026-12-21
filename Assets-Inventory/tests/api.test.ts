@@ -866,11 +866,12 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     assert.match(String(summaryXlsx.headers["content-type"]), /spreadsheetml/);
     assert.ok(Buffer.isBuffer(summaryXlsx.body) && summaryXlsx.body.length > 500);
 
-    const warrantyXlsx = await auth(request(app).get("/api/v1/reports/warranty.xlsx"), state.auditorA!.token)
+    const summaryPdf = await auth(request(app).get("/api/v1/reports/summary.pdf"), state.auditorA!.token)
       .buffer(true)
       .parse(binaryParser);
-    assert.equal(warrantyXlsx.status, 200);
-    assert.match(String(warrantyXlsx.headers["content-type"]), /spreadsheetml/);
+    assert.equal(summaryPdf.status, 200);
+    assert.match(String(summaryPdf.headers["content-type"]), /application\/pdf/);
+    assert.ok(Buffer.isBuffer(summaryPdf.body) && summaryPdf.body.subarray(0, 4).toString() === "%PDF");
 
     const audit = await auth(request(app).get("/api/v1/audit"), state.auditorA!.token);
     assert.equal(audit.status, 200);

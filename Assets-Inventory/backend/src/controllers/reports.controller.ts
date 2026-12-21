@@ -1,14 +1,13 @@
-/* HTTP handlers for company reports and XLSX exports. */
+/* HTTP handlers for company reports and XLSX/PDF exports. */
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { paginationDefaults, query } from "../lib/http.ts";
+import { generateSummaryReportPdf } from "../lib/pdf.ts";
 import { attachmentHeaders, buildXlsx } from "../lib/tabular.ts";
 import {
   loadCompanySummaryExport,
   loadCompanySummaryReport,
-  loadWarrantyExport,
   loadWarrantyReport,
-  type WarrantyReportRow,
 } from "../services/reports.service.ts";
 
 const companyQuery = {
@@ -29,23 +28,6 @@ const warrantyQuerySchema = z.object({
   page: z.coerce.number().int().min(1).optional(),
   pageSize: z.coerce.number().int().min(1).max(200).optional(),
 });
-
-const WARRANTY_COLUMNS = [
-  { key: "assetNumber", header: "Asset number", width: 22 },
-  { key: "name", header: "Name", width: 30 },
-  { key: "category", header: "Category", width: 18 },
-  { key: "type", header: "Type", width: 18 },
-  { key: "location", header: "Location", width: 20 },
-  { key: "holder", header: "Holder", width: 24 },
-  { key: "status", header: "Status", width: 12 },
-  { key: "condition", header: "Condition", width: 12 },
-  { key: "hasWarranty", header: "Has warranty", width: 13 },
-  { key: "warrantyStart", header: "Warranty start", width: 14 },
-  { key: "warrantyEnd", header: "Warranty end", width: 14 },
-  { key: "warrantyState", header: "Warranty state", width: 16 },
-  { key: "warrantyDaysLeft", header: "Days left", width: 12 },
-  { key: "supplier", header: "Supplier", width: 20 },
-];
 
 function summarySheets(summary: Awaited<ReturnType<typeof loadCompanySummaryExport>>) {
   const metricRows: Array<Record<string, unknown>> = [
@@ -98,25 +80,6 @@ function summarySheets(summary: Awaited<ReturnType<typeof loadCompanySummaryExpo
   ];
 }
 
-function warrantySheetRows(rows: WarrantyReportRow[]) {
-  return rows.map((r) => ({
-    assetNumber: r.assetNumber,
-    name: r.name,
-    category: r.category.name,
-    type: r.type.name,
-    location: r.location.name,
-    holder: r.holder?.name ?? "",
-    status: r.status,
-    condition: r.condition,
-    hasWarranty: r.hasWarranty ? "Yes" : "No",
-    warrantyStart: r.warrantyStart ?? "",
-    warrantyEnd: r.warrantyEnd ?? "",
-    warrantyState: r.warrantyState,
-    warrantyDaysLeft: r.warrantyDaysLeft ?? "",
-    supplier: r.supplier ?? "",
-  }));
-}
-
 async function sendSummaryXlsx(
   res: Response,
   summary: Awaited<ReturnType<typeof loadCompanySummaryExport>>,
@@ -143,6 +106,19 @@ export async function getSummaryXlsx(req: Request, res: Response) {
   await sendSummaryXlsx(res, summary);
 }
 
+export async function getSummaryPdf(req: Request, res: Response) {
+  const q = query(summaryQuerySchema, req);
+  const summary = await loadCompanySummaryExport(req.actor!, q.companyId);
+  const buffer = await generateSummaryReportPdf({
+    companyName: summary.company.name,
+    companyCode: summary.company.code,
+    generatedAt: summary.generatedAt,
+    summary,
+  });
+  res.set(attachmentHeaders(`company-summary-${summary.company.code}.pdf`, "application/pdf"));
+  res.send(buffer);
+}
+
 export async function getWarranty(req: Request, res: Response) {
   const q = query(warrantyQuerySchema, req);
   const { page, pageSize, skip, take } = paginationDefaults(q.page, q.pageSize, 50, 200);
@@ -159,22 +135,4 @@ export async function getWarranty(req: Request, res: Response) {
   res.json(result);
 }
 
-export async function getWarrantyXlsx(req: Request, res: Response) {
-  const q = query(warrantyQuerySchema, req);
-  const result = await loadWarrantyExport(req.actor!, {
-    companyId: q.companyId,
-    state: q.state,
-    locationId: q.locationId,
-    q: q.q,
-  });
-  const buffer = await buildXlsx([
-    { name: "Warranty", columns: WARRANTY_COLUMNS, rows: warrantySheetRows(result.data.rows) },
-  ]);
-  res.set(
-    attachmentHeaders(
-      `warranty-report-${result.company.code}.xlsx`,
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ),
-  );
-  res.send(buffer);
-}
+

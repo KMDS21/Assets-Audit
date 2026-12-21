@@ -210,6 +210,201 @@ export async function generateHoldersPdf(args: {
   return toBuffer(doc);
 }
 
+export type SummaryReportPdfInput = {
+  companyName: string;
+  companyCode: string;
+  generatedAt: string;
+  summary: {
+    totals: { assets: number; holders: number; users: number; locations: number };
+    limits: {
+      maxAssets: number;
+      maxUsers: number;
+      maxLocations: number;
+      usage: { assets: number; users: number; locations: number };
+    };
+    warranty: { warnDays: number; expiringSoon: number; expired: number };
+    byStatus: Record<string, number>;
+    byCondition: Record<string, number>;
+    byWarrantyState: Record<string, number>;
+    byLocation: Array<{ code: string; name: string; assetCount: number; isActive?: boolean }>;
+    byCategory: Array<{ code: string; name: string; assetCount: number }>;
+  };
+};
+
+function humanizeReportKey(value: string): string {
+  return value
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** Portrait company summary report: KPIs, breakdowns, locations and categories. */
+export async function generateSummaryReportPdf(args: SummaryReportPdfInput): Promise<Buffer> {
+  const { summary } = args;
+  const doc = new PDFDocument({ size: "A4", layout: "portrait", margin: 36, bufferPages: true });
+  const left = 36;
+  const tableWidth = doc.page.width - left * 2;
+  const rowHeight = 17;
+  const bottomLimit = doc.page.height - 48;
+  let y = 36;
+
+  doc.font("Helvetica-Bold").fontSize(16).fillColor("#0b1f3a").text("Company report", left, y);
+  y += 22;
+  doc
+    .font("Helvetica")
+    .fontSize(8.5)
+    .fillColor("#4b5f78")
+    .text(
+      `${args.companyName} (${args.companyCode}) | Generated ${args.generatedAt} | ${summary.totals.assets} asset${summary.totals.assets === 1 ? "" : "s"}`,
+      left,
+      y,
+      { width: tableWidth, lineBreak: false, ellipsis: true },
+    );
+  y += 26;
+
+  const drawSection = (
+    title: string,
+    columns: Array<{ key: string; header: string; width: number }>,
+    rows: Array<Record<string, unknown>>,
+  ) => {
+    const scale = tableWidth / columns.reduce((sum, col) => sum + col.width, 0);
+    const scaled = columns.map((col) => ({ ...col, width: col.width * scale }));
+    const drawHeader = (atY: number) => {
+      doc.save();
+      doc.rect(left, atY, tableWidth, rowHeight).fill("#0b1f3a");
+      let x = left;
+      doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#ffffff");
+      for (const col of scaled) {
+        doc.text(col.header, x + 4, atY + 5, { width: col.width - 8, lineBreak: false, ellipsis: true });
+        x += col.width;
+      }
+      doc.restore();
+      return atY + rowHeight;
+    };
+    if (y + 20 + rowHeight * 2 > bottomLimit) {
+      doc.addPage();
+      y = 36;
+    }
+    doc.font("Helvetica-Bold").fontSize(10.5).fillColor("#0b1f3a").text(title, left, y);
+    y += 17;
+    y = drawHeader(y);
+    if (!rows.length) {
+      doc.font("Helvetica").fontSize(8.5).fillColor("#4b5f78").text("No data.", left + 4, y + 5);
+      y += rowHeight;
+      y += 14;
+      return;
+    }
+    rows.forEach((row, index) => {
+      if (y + rowHeight > bottomLimit) {
+        doc.addPage();
+        y = drawHeader(36);
+      }
+      if (index % 2 === 1) {
+        doc.save();
+        doc.rect(left, y, tableWidth, rowHeight).fill("#f2f5f9");
+        doc.restore();
+      }
+      let x = left;
+      doc.font("Helvetica").fontSize(7.5).fillColor("#0b1f3a");
+      for (const col of scaled) {
+        const value = row[col.key];
+        doc.text(value === null || value === undefined ? "" : String(value), x + 4, y + 5, {
+          width: col.width - 8,
+          lineBreak: false,
+          ellipsis: true,
+        });
+        x += col.width;
+      }
+      y += rowHeight;
+    });
+    y += 14;
+  };
+
+  drawSection(
+    "Overview",
+    [
+      { key: "metric", header: "Metric", width: 260 },
+      { key: "value", header: "Value", width: 263 },
+    ],
+    [
+      { metric: "Company", value: `${args.companyName} (${args.companyCode})` },
+      { metric: "Generated at", value: args.generatedAt },
+      { metric: "Total assets", value: summary.totals.assets },
+      { metric: "Holders", value: summary.totals.holders },
+      { metric: "Accounts", value: `${summary.limits.usage.users} / ${summary.limits.maxUsers}` },
+      { metric: "Assets limit", value: `${summary.limits.usage.assets} / ${summary.limits.maxAssets}` },
+      { metric: "Locations limit", value: `${summary.limits.usage.locations} / ${summary.limits.maxLocations}` },
+      { metric: "Expiring soon", value: summary.warranty.expiringSoon },
+      { metric: "Expired", value: summary.warranty.expired },
+      { metric: "Warranty warning window (days)", value: summary.warranty.warnDays },
+    ],
+  );
+
+  const breakdown = (header: string, map: Record<string, number>) =>
+    Object.entries(map).map(([name, count]) => ({ name: humanizeReportKey(name), count }));
+
+  drawSection(
+    "Assets by status",
+    [
+      { key: "name", header: "Status", width: 260 },
+      { key: "count", header: "Assets", width: 263 },
+    ],
+    breakdown("Status", summary.byStatus),
+  );
+  drawSection(
+    "Assets by condition",
+    [
+      { key: "name", header: "Condition", width: 260 },
+      { key: "count", header: "Assets", width: 263 },
+    ],
+    breakdown("Condition", summary.byCondition),
+  );
+  drawSection(
+    "Assets by warranty state",
+    [
+      { key: "name", header: "Warranty state", width: 260 },
+      { key: "count", header: "Assets", width: 263 },
+    ],
+    breakdown("Warranty state", summary.byWarrantyState),
+  );
+  drawSection(
+    "By location",
+    [
+      { key: "code", header: "Code", width: 90 },
+      { key: "name", header: "Location", width: 273 },
+      { key: "assetCount", header: "Assets", width: 160 },
+    ],
+    summary.byLocation.map((l) => ({
+      code: l.code,
+      name: l.isActive === false ? `${l.name} (Inactive)` : l.name,
+      assetCount: l.assetCount,
+    })),
+  );
+  drawSection(
+    "By category",
+    [
+      { key: "code", header: "Code", width: 90 },
+      { key: "name", header: "Category", width: 273 },
+      { key: "assetCount", header: "Assets", width: 160 },
+    ],
+    summary.byCategory,
+  );
+
+  const range = doc.bufferedPageRange();
+  for (let i = 0; i < range.count; i++) {
+    doc.switchToPage(range.start + i);
+    doc
+      .font("Helvetica")
+      .fontSize(7)
+      .fillColor("#6b7f95")
+      .text(`Page ${i + 1} of ${range.count}`, left, doc.page.height - 30, {
+        width: tableWidth,
+        align: "right",
+        lineBreak: false,
+      });
+  }
+  return toBuffer(doc);
+}
+
 export type AssetsPdfColumn = { key: string; header: string; width: number };
 
 /** Landscape asset register table for the current filter set. */

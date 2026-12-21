@@ -37,7 +37,7 @@ function SimpleModal({ open, title, sub, onClose, onSubmit, submitLabel = "Save"
   );
 }
 
-function CatalogueTab({ companyId, onChange }) {
+function CatalogueTab({ companyId, onChange, view = "categories" }) {
   const { toast, confirm } = useApp();
   const categories = useApi((signal) => api(`/companies/${companyId}/categories`, { signal }), [companyId]);
   const types = useApi((signal) => api(`/companies/${companyId}/asset-types`, { signal }), [companyId]);
@@ -186,7 +186,7 @@ function CatalogueTab({ companyId, onChange }) {
   const typeItems = types.data?.items || [];
   return (
     <>
-      <div className="grid-2">
+      {view === "categories" ? (
         <section className="panel">
           <div className="panel-head">
             <div><h3>Categories</h3><p>Optional numbering override per category.</p></div>
@@ -211,6 +211,8 @@ function CatalogueTab({ companyId, onChange }) {
             </div>
           )}
         </section>
+      ) : null}
+      {view === "types" ? (
         <section className="panel">
           <div className="panel-head">
             <div><h3>Asset types</h3><p>Laptop, monitor, desk — the {`{TYPE}`} token.</p></div>
@@ -236,7 +238,7 @@ function CatalogueTab({ companyId, onChange }) {
             </div>
           )}
         </section>
-      </div>
+      ) : null}
       <SimpleModal open={Boolean(modal)} wide={modal?.kind === "type"} title={modal?.row ? `Edit ${modal.kind}` : `Add ${modal?.kind || "entry"}`} onClose={() => setModal(null)} onSubmit={submit} busy={busy} error={error}>
         {modal?.kind === "type" ? (
           <>
@@ -547,7 +549,7 @@ function FeaturesTab({ companyId, onChange }) {
 export default function Setup() {
   const { activeCompany, can, refresh } = useApp();
   const companyId = activeCompany?.id || "";
-  const [tab, setTab] = useState("catalogue");
+  const [tab, setTab] = useState("categories");
 
   if (!companyId) return (<><PageHead title="Set-up" /><div className="panel"><EmptyPanel title="No company selected" /></div></>);
   if (!can("settings_manage", "locations_manage", "categories_manage", "roles_manage")) {
@@ -561,13 +563,15 @@ export default function Setup() {
         active={tab}
         onChange={setTab}
         tabs={[
-          { key: "catalogue", label: "Catalogue" },
+          { key: "categories", label: "Categories" },
+          { key: "types", label: "Asset types" },
           { key: "settings", label: "Numbering & settings" },
           { key: "roles", label: "Roles" },
           { key: "features", label: "Features" },
         ]}
       />
-      {tab === "catalogue" ? <CatalogueTab companyId={companyId} onChange={refresh} /> : null}
+      {tab === "categories" ? <CatalogueTab companyId={companyId} view="categories" onChange={refresh} /> : null}
+      {tab === "types" ? <CatalogueTab companyId={companyId} view="types" onChange={refresh} /> : null}
       {tab === "settings" ? <SettingsTab companyId={companyId} onChange={refresh} /> : null}
       {tab === "roles" ? <RolesTab companyId={companyId} /> : null}
       {tab === "features" ? <FeaturesTab companyId={companyId} onChange={refresh} /> : null}
