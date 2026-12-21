@@ -27,9 +27,12 @@ export type LabelInput = {
   assetNumber: string;
   companyName: string;
   qrUrl: string;
+  locationName?: string | null;
+  holderName?: string | null;
+  holderEmployeeNo?: string | null;
 };
 
-/** 90 x 50 mm asset label: QR, asset number as text and company name. */
+/** 90 x 50 mm asset label: QR, asset number, company, location, holder and employee number. */
 export async function generateLabelsPdf(labels: LabelInput[]): Promise<Buffer> {
   if (!labels.length) throw new Error("At least one label is required.");
   const doc = new PDFDocument({ size: [90 * MM, 50 * MM], margin: 0, autoFirstPage: true });
@@ -47,16 +50,22 @@ export async function generateLabelsPdf(labels: LabelInput[]): Promise<Buffer> {
 
     const textX = 5 * MM + qrSize + 4 * MM;
     const textWidth = width - textX - 4 * MM;
-    doc.fillColor("#0b1f3a").font("Helvetica-Bold").fontSize(11.5).text(label.assetNumber, textX, 7 * MM, {
+    doc.fillColor("#0b1f3a").font("Helvetica-Bold").fontSize(11.5).text(label.assetNumber, textX, 6 * MM, {
       width: textWidth,
       ellipsis: true,
       lineBreak: false,
     });
-    doc.font("Helvetica").fontSize(8.5).fillColor("#1f3a5f").text(label.companyName, textX, 15 * MM, {
+    doc.font("Helvetica").fontSize(8).fillColor("#1f3a5f").text(label.companyName, textX, 12.5 * MM, {
       width: textWidth,
       ellipsis: true,
       lineBreak: false,
     });
+    doc
+      .fontSize(6.8)
+      .fillColor("#334f6b")
+      .text(`Location: ${label.locationName || "—"}`, textX, 19 * MM, { width: textWidth, ellipsis: true, lineBreak: false })
+      .text(`Holder: ${label.holderName || "Unassigned"}`, textX, 24.5 * MM, { width: textWidth, ellipsis: true, lineBreak: false })
+      .text(`Employee no: ${label.holderEmployeeNo || "—"}`, textX, 30 * MM, { width: textWidth, ellipsis: true, lineBreak: false });
     doc
       .fontSize(6.5)
       .fillColor("#6b7f95")

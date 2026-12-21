@@ -240,6 +240,11 @@ export function QrModal({ open, asset, onClose }) {
     >
       <div className="qr-box">
         {src ? <img className="qr-img" src={src} alt={`QR code for ${asset?.assetNumber || "asset"}`} width="220" height="220" /> : <span className="muted small">{error || "Loading QR image…"}</span>}
+        {asset ? (
+          <>
+            <b className="mono">{asset.assetNumber}</b>
+          </>
+        ) : null}
         <small>Scan to open this asset record</small>
       </div>
     </Modal>

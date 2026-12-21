@@ -103,7 +103,7 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
   const setCustomValue = (fieldId, value) => setCustomFields((prev) => ({ ...prev, [fieldId]: value }));
   const selectedType =
     refs.types.find((t) => t.id === form.typeId) ||
-    (asset?.type?.id === form.typeId ? asset.type : null);
+    (form.typeId && asset?.type?.id === form.typeId ? asset.type : null);
   const extraFields = (selectedType?.fields || []).filter((f) => !f.archivedAt);
   const onTypeChange = (e) => {
     const nextTypeId = e.target.value;
@@ -781,7 +781,6 @@ function AssetDetailModal({ id, refs, onRefsChanged, onClose, onChanged }) {
             <>
               <div className="detail-grid three">
                 <div className="detail-item"><small>Asset number</small><b className="mono">{asset.assetNumber}</b></div>
-                <div className="detail-item"><small>Public ID</small><b className="mono tiny">{asset.publicId}</b></div>
                 <div className="detail-item"><small>Location</small><b>{asset.location?.name || "—"}</b></div>
                 <div className="detail-item"><small>Holder</small><b>{asset.holder?.name || "—"}</b></div>
                 <div className="detail-item"><small>Holder employee no</small><b>{asset.holder?.employeeNo || "—"}</b></div>
@@ -1006,6 +1005,7 @@ export default function Assets() {
     warranty,
     locationId,
   });
+  const hasAssetFilters = Boolean(q.trim() || assignment || warranty || locationId);
 
   if (!companyId) {
     return (
@@ -1072,6 +1072,15 @@ export default function Assets() {
             <p>{total} asset{total === 1 ? "" : "s"} · {selected.size} selected</p>
           </div>
           <div className="toolbar-inline">
+            {labelsEnabled && isPlatform && can("labels_print") && total > 0 ? (
+              <DownloadButton
+                path={`/assets/labels.pdf${exportQs}`}
+                filename="asset-labels.pdf"
+                label={`${hasAssetFilters ? "Filtered labels" : "All labels"} (${total})`}
+                className="btn sm subtle"
+                icon="print"
+              />
+            ) : null}
             {labelsEnabled && isPlatform && can("labels_print") && selected.size ? (
               <DownloadButton path={`/assets/labels.pdf?ids=${[...selected].join(",")}`} filename="asset-labels.pdf" label={`Print ${selected.size} label${selected.size === 1 ? "" : "s"}`} className="btn sm subtle" icon="print" />
             ) : null}
