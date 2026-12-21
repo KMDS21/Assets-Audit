@@ -46,7 +46,10 @@ enum MovementType {
 
 model Company {
   id                 String        @id @default(uuid()) @db.Uuid
-  code               String        @unique
+  /// Case-insensitive uniqueness for live companies is enforced by the partial
+  /// unique index "companies_code_ci_key" (WHERE "deletedAt" IS NULL), so a
+  /// soft-deleted company code can be reused by a fresh company.
+  code               String
   name               String
   status             CompanyStatus @default(ACTIVE)
   assetNumberPattern String        @default("{COMPANY}/{CAT}/{TYPE}{SEQ:3}")
@@ -81,7 +84,10 @@ model User {
   companyId          String?    @db.Uuid
   roleId             String     @db.Uuid
   userType           UserType
-  loginKey           String     @unique
+  /// Case-insensitive uniqueness for live accounts is enforced by the partial
+  /// unique index "users_login_key_ci_key" (WHERE "deletedAt" IS NULL), so a
+  /// soft-deleted account's login key can be reused.
+  loginKey           String
   username           String
   name               String
   email              String?

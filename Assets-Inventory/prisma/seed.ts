@@ -74,7 +74,7 @@ async function ensureSuperAdmin(tx: Db, roleId: string) {
   // otherwise a one-time temporary password forces a change at first sign-in.
   const hasEnvPassword = fromEnv.length >= 8;
   const name = process.env.SEED_SUPER_ADMIN_NAME || "Platform Super Admin";
-  const existing = await tx.user.findUnique({ where: { loginKey } });
+  const existing = await tx.user.findFirst({ where: { loginKey, deletedAt: null } });
   if (existing) {
     if (hasEnvPassword) {
       await tx.user.update({
@@ -146,7 +146,9 @@ async function ensureDemoCompany(
   tx: Db,
   args: { code: string; name: string; managerId?: string | null },
 ) {
-  let company = await tx.company.findFirst({ where: { code: { equals: args.code, mode: "insensitive" } } });
+  let company = await tx.company.findFirst({
+    where: { code: { equals: args.code, mode: "insensitive" }, deletedAt: null },
+  });
   if (!company) {
     company = await tx.company.create({
       data: {
@@ -198,7 +200,7 @@ async function ensureDemoCompany(
 async function seedDemo(tx: Db, providerRoleId: string) {
   const username = (process.env.SEED_DEMO_USERNAME || "manager").trim().toLowerCase();
   const loginKey = `PLATFORM:${username}`;
-  let manager = await tx.user.findUnique({ where: { loginKey } });
+  let manager = await tx.user.findFirst({ where: { loginKey, deletedAt: null } });
   let password: string | null = null;
   if (!manager) {
     password =

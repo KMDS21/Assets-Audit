@@ -143,7 +143,10 @@ export function usersRouter(): Router {
         });
         if (usernameClash) throw conflict("That username is already used. Choose another username.", "USERNAME_TAKEN");
         const loginKey = `${company.code.toUpperCase()}:${username}`;
-        const clash = await tx.user.findUnique({ where: { loginKey } });
+        const clash = await tx.user.findFirst({
+          where: { loginKey: { equals: loginKey, mode: "insensitive" }, deletedAt: null },
+          select: { id: true },
+        });
         if (clash) throw conflict("That username is already used. Choose another username.", "USERNAME_TAKEN");
         const locationIds = await validateLocationIds(tx, company.id, input.locationIds);
         const user = await tx.user.create({

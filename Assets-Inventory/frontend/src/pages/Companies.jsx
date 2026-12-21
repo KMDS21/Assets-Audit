@@ -379,7 +379,7 @@ export default function Companies() {
   const removeCompany = async (c) => {
     const ok = await confirm({
       title: `Delete ${c.code}?`,
-      message: `Deleting ${c.name} hides it from the platform and signs out all of its accounts. Company records and history are kept.`,
+      message: `Deleting ${c.name} hides it from the platform and signs out all of its accounts. History is kept; the company code, location codes and usernames can be reused later.`,
       danger: true,
       confirmText: "Delete company",
     });

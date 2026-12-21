@@ -1107,7 +1107,27 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     assert.equal(pmDeletedAgain.status, 404);
 
     // Company delete: super admin only, hidden from lists and inaccessible afterwards.
-    const tempCompany = await createCompany(state.super!.token, `Z${suffix}`, "Delete Me Company");
+    const tempCompanyCode = `Z${suffix}`;
+    const tempLocationCode = `ZL${suffix}`;
+    const tempUsername = `dlu${suffix.toLowerCase()}`;
+    const tempCompany = await createCompany(state.super!.token, tempCompanyCode, "Delete Me Company", {
+      maxLocations: 2,
+      locations: [{ code: tempLocationCode, name: "Delete Me HQ" }],
+    });
+    assert.equal(tempCompany.counts.locations, 1);
+    const tempLocations = await auth(
+      request(app).get(`/api/v1/companies/${tempCompany.id}/locations`),
+      state.super!.token,
+    );
+    assert.equal(tempLocations.status, 200);
+    const tempLocation = (tempLocations.body.items as Json[])[0];
+    assert.ok(tempLocation?.id);
+    const tempUser = await auth(
+      request(app).post(`/api/v1/companies/${tempCompany.id}/users`),
+      state.super!.token,
+    ).send({ name: "Delete Me User", username: tempUsername, roleKey: "COMPANY_MANAGER" });
+    assert.equal(tempUser.status, 201, JSON.stringify(tempUser.body));
+
     const companyForbidden = await auth(
       request(app).delete(`/api/v1/companies/${tempCompany.id}`),
       state.manager!.token,
@@ -1127,6 +1147,67 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
 
     const companyDeletedAgain = await auth(request(app).delete(`/api/v1/companies/${tempCompany.id}`), state.super!.token);
     assert.equal(companyDeletedAgain.status, 404);
+
+    // Cascade: accounts are disabled and locations are hidden from the platform catalogue.
+    const deletedUserLogin = await request(app).post("/api/v1/auth/login").send({
+      username: tempUsername,
+      password: tempUser.body.temp_password,
+    });
+    assert.equal(deletedUserLogin.status, 401);
+    expectErrorFormat(deletedUserLogin.body);
+    const catalogueAfterDelete = await auth(request(app).get("/api/v1/locations"), state.super!.token);
+    assert.equal(catalogueAfterDelete.status, 200);
+    assert.ok(!(catalogueAfterDelete.body.items as Json[]).some((l) => l.id === tempLocation.id));
+
+    // Re-adding the same company code creates a fresh company; the old row stays archived.
+    const recreatedCompany = await createCompany(state.super!.token, tempCompanyCode, "Recreated Company", {
+      maxLocations: 2,
+      locations: [{ code: tempLocationCode, name: "Delete Me HQ" }],
+    });
+    assert.notEqual(recreatedCompany.id, tempCompany.id);
+    const recreatedLocations = await auth(
+      request(app).get(`/api/v1/companies/${recreatedCompany.id}/locations`),
+      state.super!.token,
+    );
+    assert.equal(recreatedLocations.status, 200);
+    const recreatedLocation = (recreatedLocations.body.items as Json[])[0];
+    assert.equal(recreatedLocation.code, tempLocationCode);
+    assert.equal(recreatedLocation.name, "Delete Me HQ");
+    assert.notEqual(recreatedLocation.id, tempLocation.id);
+
+    // Same username/login key can be reused under the recreated company.
+    const recreatedUser = await auth(
+      request(app).post(`/api/v1/companies/${recreatedCompany.id}/users`),
+      state.super!.token,
+    ).send({ name: "Recreated User", username: tempUsername, roleKey: "COMPANY_MANAGER" });
+    assert.equal(recreatedUser.status, 201, JSON.stringify(recreatedUser.body));
+    const recreatedLogin = await request(app).post("/api/v1/auth/login").send({
+      username: tempUsername,
+      password: recreatedUser.body.temp_password,
+    });
+    assert.equal(recreatedLogin.status, 200, JSON.stringify(recreatedLogin.body));
+
+    // Duplicate live company codes and location codes are still rejected.
+    const duplicateCompany = await auth(request(app).post("/api/v1/companies"), state.super!.token).send({
+      code: tempCompanyCode.toLowerCase(),
+      name: "Duplicate Company",
+    });
+    assert.equal(duplicateCompany.status, 409);
+    expectErrorFormat(duplicateCompany.body, "COMPANY_CODE_TAKEN");
+    const duplicateLocation = await auth(request(app).post("/api/v1/locations"), state.super!.token).send({
+      companyId: recreatedCompany.id,
+      code: tempLocationCode.toLowerCase(),
+      name: "Duplicate Location",
+    });
+    assert.equal(duplicateLocation.status, 409);
+    expectErrorFormat(duplicateLocation.body, "LOCATION_CODE_TAKEN");
+
+    // A deleted provider manager username can be reused as well.
+    const pmRecreated = await auth(request(app).post("/api/v1/provider/managers"), state.super!.token).send({
+      name: "Recreated Manager",
+      username: pmUsername,
+    });
+    assert.equal(pmRecreated.status, 201, JSON.stringify(pmRecreated.body));
   });
 
   await t.test("cleanup connections", async () => {

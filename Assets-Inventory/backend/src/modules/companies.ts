@@ -226,7 +226,9 @@ export function companiesRouter(): Router {
         seenLocationCodes.add(loc.code);
       }
       const created = await withScopedDb(actor, async (tx) => {
-        const clash = await tx.company.findFirst({ where: { code: { equals: code, mode: "insensitive" } } });
+        const clash = await tx.company.findFirst({
+          where: { code: { equals: code, mode: "insensitive" }, deletedAt: null },
+        });
         if (clash) throw conflict("A company with that code already exists.", "COMPANY_CODE_TAKEN");
         let providerManagerId: string | null = null;
         if (actor.roleKey === "PROVIDER_MANAGER") {
@@ -423,11 +425,20 @@ export function companiesRouter(): Router {
         });
         const users = await tx.user.findMany({ where: { companyId: company.id }, select: { id: true } });
         if (users.length) {
+          // Soft-delete company accounts too, freeing their usernames and login keys.
+          await tx.user.updateMany({
+            where: { companyId: company.id, deletedAt: null },
+            data: { deletedAt: now, isActive: false },
+          });
           await tx.refreshToken.updateMany({
             where: { userId: { in: users.map((u) => u.id) }, revokedAt: null },
             data: { revokedAt: now },
           });
         }
+        await tx.location.updateMany({
+          where: { companyId: company.id, deletedAt: null },
+          data: { deletedAt: now },
+        });
         await tx.managerAssignment.deleteMany({ where: { companyId: company.id } });
         await writeAudit(tx, {
           companyId: company.id,

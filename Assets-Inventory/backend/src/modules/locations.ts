@@ -92,6 +92,7 @@ export function locationsRouter(): Router {
         const rows = await tx.location.findMany({
           where: {
             deletedAt: null,
+            company: { deletedAt: null },
             ...(visible ? { companyId: { in: [...visible] } } : {}),
           },
           orderBy: [{ code: "asc" }, { createdAt: "asc" }],
@@ -173,7 +174,9 @@ export function locationsRouter(): Router {
       try {
         updated = await withScopedDb(actor, async (tx) => {
           const visible = await accessibleCompanySet(tx, actor);
-          const loc = await tx.location.findFirst({ where: { id: locationId, deletedAt: null } });
+          const loc = await tx.location.findFirst({
+            where: { id: locationId, deletedAt: null, company: { deletedAt: null } },
+          });
           if (!loc) throw notFound("Location not found.");
           assertLocationVisible(loc, visible);
           let code = loc.code;
