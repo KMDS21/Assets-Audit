@@ -7,7 +7,6 @@ import { CompanyStatusPill, ErrorPanel, LoadingPanel, Pager, RefreshIndicator, S
 const emptyForm = {
   code: "",
   name: "",
-  assetNumberPattern: "{COMPANY}/{CAT}/{TYPE}{SEQ:3}",
   warrantyWarnDays: 90,
   maxUsers: 25,
   maxAssets: 500,
@@ -35,7 +34,6 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
       setForm({
         code: company.code || "",
         name: company.name || "",
-        assetNumberPattern: company.assetNumberPattern || emptyForm.assetNumberPattern,
         warrantyWarnDays: company.warrantyWarnDays ?? 90,
         maxUsers: company.maxUsers ?? 25,
         maxAssets: company.maxAssets ?? 500,
@@ -133,7 +131,6 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
         const body = {
           code: form.code.trim().toUpperCase(),
           name: form.name,
-          assetNumberPattern: form.assetNumberPattern,
           warrantyWarnDays: Number(form.warrantyWarnDays),
           maxUsers: Number(form.maxUsers),
           maxAssets: Number(form.maxAssets),
@@ -196,11 +193,6 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
           </div>
           {!editing ? (
             <>
-              <div className="field full">
-                <label htmlFor="numberPattern">Asset number pattern *</label>
-                <input id="numberPattern" value={form.assetNumberPattern} onChange={set("assetNumberPattern")} maxLength={120} className="mono" />
-                <small>Exactly one {`{SEQ:n}`} token. Example: {`{COMPANY}/{CAT}/{TYPE}{SEQ:3}`}.</small>
-              </div>
               <div className="field">
                 <label htmlFor="warrantyDays">Warranty warning window (days)</label>
                 <input id="warrantyDays" type="number" min="0" max="3650" value={form.warrantyWarnDays} onChange={set("warrantyWarnDays")} />
