@@ -19,7 +19,7 @@ import { listAssignedLocations } from "../lib/locations.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { attachmentHeaders, buildCsv, buildXlsx, type Column } from "../lib/tabular.ts";
 import { assertWarrantyDates, deriveWarrantyState, warrantyDaysLeft } from "../lib/warranty.ts";
-import { requireAuth, requirePermission, requirePlatform } from "../middleware/auth.ts";
+import { requireAuth, requireFeature, requirePermission, requirePlatform } from "../middleware/auth.ts";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -118,6 +118,7 @@ export function importExportRouter(): Router {
   router.get(
     "/assets/import/template.csv",
     requireAuth,
+    requireFeature("import_export"),
     requirePlatform,
     requirePermission("import"),
     ah(async (_req, res) => {
@@ -501,6 +502,7 @@ export function importExportRouter(): Router {
   router.post(
     "/assets/import/preview",
     requireAuth,
+    requireFeature("import_export"),
     requirePlatform,
     requirePermission("import"),
     upload.single("file"),
@@ -539,6 +541,7 @@ export function importExportRouter(): Router {
   router.post(
     "/assets/import",
     requireAuth,
+    requireFeature("import_export"),
     requirePlatform,
     requirePermission("import"),
     upload.single("file"),
@@ -650,6 +653,7 @@ export function importExportRouter(): Router {
   router.get(
     "/assets/export.xlsx",
     requireAuth,
+    requireFeature("import_export"),
     requirePermission("export"),
     ah(async (req, res) => handleExport(req, res, "xlsx")),
   );
@@ -657,6 +661,7 @@ export function importExportRouter(): Router {
   router.get(
     "/assets/export.csv",
     requireAuth,
+    requireFeature("import_export"),
     requirePermission("export"),
     ah(async (req, res) => handleExport(req, res, "csv")),
   );

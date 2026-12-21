@@ -8,7 +8,7 @@ import { addDays, ah, paginationDefaults, parseDateOnly, query } from "../lib/ht
 import { withScopedDb } from "../lib/prisma.ts";
 import { serializeAuditLog } from "../lib/serializers.ts";
 import { multiTokenWhere } from "../services/search.service.ts";
-import { requireAuth, requirePermission } from "../middleware/auth.ts";
+import { requireAuth, requireFeature, requirePermission } from "../middleware/auth.ts";
 
 const auditQuerySchema = z.object({
   companyId: z.preprocess((v) => (v === "" ? undefined : v), z.string().uuid().optional()),
@@ -25,6 +25,7 @@ const auditQuerySchema = z.object({
 export function auditRouter(): Router {
   const router = Router();
   router.use(requireAuth);
+  router.use("/audit", requireFeature("audit"));
 
   router.get(
     "/audit",

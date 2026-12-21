@@ -1,6 +1,6 @@
 /* Asset register: list, create, update, soft delete, holder/location/condition/warranty. */
 import { Router } from "express";
-import type { Asset, AssetCondition as PrismaCondition } from "@prisma/client";
+import type { Asset, AssetCondition as PrismaCondition, Prisma } from "@prisma/client";
 import {
   assetCreateSchema,
   assetListQuerySchema,
@@ -179,7 +179,7 @@ export function assetsRouter(): Router {
           newLocationId = loc.id;
         }
 
-        const updateData: Record<string, unknown> = {};
+        const updateData: Prisma.AssetUncheckedUpdateInput = {};
         if (input.name !== undefined) updateData.name = input.name;
         if (input.typeId !== undefined) updateData.typeId = input.typeId;
         if (newLocationId) updateData.locationId = newLocationId;
@@ -213,7 +213,7 @@ export function assetsRouter(): Router {
         }
 
         if (nonConditionChange) {
-          await tx.asset.update({ where: { id: asset.id }, data: updateData as never });
+          await tx.asset.update({ where: { id: asset.id }, data: updateData });
         }
 
         if (newLocationId) {

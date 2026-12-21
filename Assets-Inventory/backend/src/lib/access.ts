@@ -40,8 +40,8 @@ const ROLE_NAMES: Record<RoleKey, string> = {
 };
 
 export function homeForRole(roleKey: RoleKey): string {
-  if (roleKey === "COMPANY_AUDITOR") return "assets";
-  return "overview";
+  if (roleKey === "SUPER_ADMIN" || roleKey === "PROVIDER_MANAGER") return "companies";
+  return "assets";
 }
 
 function normalizeRoleKey(value: string): RoleKey | null {

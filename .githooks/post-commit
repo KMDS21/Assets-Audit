@@ -1,0 +1,5 @@
+#!/bin/sh
+# Regenerate COMMIT-LOG.md after each commit.
+# Enable with: git config core.hooksPath .githooks
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+exec node "$ROOT/.githooks/commit-log.mjs"

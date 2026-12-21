@@ -10,7 +10,7 @@ import { ah, body, query, toBool, uuidParam } from "../lib/http.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { serializeHolder } from "../lib/serializers.ts";
 import { multiTokenWhere } from "../services/search.service.ts";
-import { requireAuth, requirePermission, requirePlatform } from "../middleware/auth.ts";
+import { requireAuth, requireFeature, requirePermission, requirePlatform } from "../middleware/auth.ts";
 
 const holderListQuery = z.object({
   search: z.string().trim().max(120).optional(),
@@ -80,6 +80,7 @@ export function holdersRouter(): Router {
   // Keep the provider-only guard on holder paths; this router is mounted at /api/v1.
   router.use(
     ["/companies/:companyId/holders", "/holders"],
+    requireFeature("holders"),
     requirePlatform,
     requirePermission("holders_manage"),
   );

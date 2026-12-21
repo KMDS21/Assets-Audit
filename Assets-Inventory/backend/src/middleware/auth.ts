@@ -64,6 +64,15 @@ export function requirePermission(...permissions: string[]) {
   };
 }
 
+export function requireFeature(...features: string[]) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!req.actor) return next(unauthorized("Not signed in.", "UNAUTHORIZED"));
+    if (req.actor.isSuperAdmin) return next();
+    if (features.some((f) => req.actor!.features.has(f))) return next();
+    next(forbidden("This module is not enabled for your company.", "FEATURE_DISABLED"));
+  };
+}
+
 export function requirePlatform(req: Request, res: Response, next: NextFunction) {
   if (!req.actor) return next(unauthorized("Not signed in.", "UNAUTHORIZED"));
   if (!req.actor.isPlatform) return next(forbidden("This action is restricted to the platform team.", "PLATFORM_ONLY"));

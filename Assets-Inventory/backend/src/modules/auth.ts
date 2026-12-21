@@ -408,7 +408,11 @@ export function meRouter(): Router {
           type: actor.isPlatform ? "platform" : "company",
           companyId: actor.companyId,
           locationIds: actor.locationIds,
-          assetScope: "all",
+          assetScope: !actor.isPlatform && !actor.permissions.has("assets_view_all")
+            ? "none"
+            : !actor.isPlatform && actor.locationIds
+              ? "locations"
+              : "all",
           companies: actor.isPlatform ? companies.map((c) => c.id) : actor.companyId ? [actor.companyId] : [],
         },
       });

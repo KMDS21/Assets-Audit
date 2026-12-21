@@ -9,7 +9,7 @@ import { ah, query, uuidParam } from "../lib/http.ts";
 import { generateLabelsPdf, generateQrPng } from "../lib/pdf.ts";
 import { withScopedDb, withSystemDb } from "../lib/prisma.ts";
 import { assetInclude } from "../lib/serializers.ts";
-import { requireAuth, requirePermission, requirePlatform } from "../middleware/auth.ts";
+import { requireAuth, requireFeature, requirePermission, requirePlatform } from "../middleware/auth.ts";
 import { verifyAccessToken } from "../lib/tokens.ts";
 
 function qrUrlFor(publicId: string): string {
@@ -44,6 +44,7 @@ export function labelsRouter(): Router {
   router.get(
     "/assets/labels.pdf",
     requireAuth,
+    requireFeature("labels"),
     requirePlatform,
     requirePermission("labels_print"),
     ah(async (req, res) => {
@@ -71,6 +72,7 @@ export function labelsRouter(): Router {
   router.get(
     "/assets/:id/label.pdf",
     requireAuth,
+    requireFeature("labels"),
     requirePlatform,
     requirePermission("labels_print"),
     ah(async (req, res) => {
@@ -93,6 +95,7 @@ export function labelsRouter(): Router {
   router.get(
     "/assets/:id/qr",
     requireAuth,
+    requireFeature("labels"),
     requirePermission("assets_view"),
     ah(async (req, res) => {
       const actor = req.actor!;
@@ -114,6 +117,7 @@ export function labelsRouter(): Router {
   router.get(
     "/assets/:id/qr.png",
     requireAuth,
+    requireFeature("labels"),
     requirePermission("assets_view"),
     ah(async (req, res) => {
       const actor = req.actor!;

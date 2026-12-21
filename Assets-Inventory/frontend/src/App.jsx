@@ -1,25 +1,28 @@
 /* Application root: boot/login/force-password phases, authenticated shell,
    company switcher, hash routing and the public QR landing route. */
-import { useEffect, useState } from "react";
+import { Component, Suspense, lazy, useEffect, useState } from "react";
 import { api, loadToken, setToken } from "./api.js";
 import { useApp } from "./context.jsx";
 import { getNav } from "./nav.js";
 import { Icon, Modal, initials } from "./ui.jsx";
+import { LoadingPanel } from "./backend-ui.jsx";
 import Login from "./pages/Login.jsx";
 import ForcePassword from "./pages/ForcePassword.jsx";
-import Companies from "./pages/Companies.jsx";
-import Assets from "./pages/Assets.jsx";
-import Movements from "./pages/Movements.jsx";
-import Holders from "./pages/Holders.jsx";
-import People from "./pages/People.jsx";
-import Setup from "./pages/Setup.jsx";
-import Reports from "./pages/Reports.jsx";
-import Activity from "./pages/Activity.jsx";
-import ImportPage from "./pages/Import.jsx";
-import ProviderTeam from "./pages/ProviderTeam.jsx";
-import Locations from "./pages/Locations.jsx";
-import PlatformReports from "./pages/PlatformReports.jsx";
-import PlatformActivity from "./pages/PlatformActivity.jsx";
+
+/* Workspace pages are split into their own chunks and loaded on demand. */
+const Companies = lazy(() => import("./pages/Companies.jsx"));
+const Assets = lazy(() => import("./pages/Assets.jsx"));
+const Movements = lazy(() => import("./pages/Movements.jsx"));
+const Holders = lazy(() => import("./pages/Holders.jsx"));
+const People = lazy(() => import("./pages/People.jsx"));
+const Setup = lazy(() => import("./pages/Setup.jsx"));
+const Reports = lazy(() => import("./pages/Reports.jsx"));
+const Activity = lazy(() => import("./pages/Activity.jsx"));
+const ImportPage = lazy(() => import("./pages/Import.jsx"));
+const ProviderTeam = lazy(() => import("./pages/ProviderTeam.jsx"));
+const Locations = lazy(() => import("./pages/Locations.jsx"));
+const PlatformReports = lazy(() => import("./pages/PlatformReports.jsx"));
+const PlatformActivity = lazy(() => import("./pages/PlatformActivity.jsx"));
 
 const PAGE_MODULES = {
   companies: Companies,
@@ -36,6 +39,56 @@ const PAGE_MODULES = {
   "platform-reports": PlatformReports,
   "platform-activity": PlatformActivity,
 };
+
+/* ---------------- error boundary ---------------- */
+
+class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch() {
+    /* The fallback below is the user-facing surface; avoid noisy console logging. */
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    const message = this.state.error?.message || "An unexpected error occurred.";
+    const reload = () => window.location.reload();
+    if (this.props.full) {
+      return (
+        <div className="login-view login-booting">
+          <section className="login-panel">
+            <div className="login-card">
+              <p className="eyebrow">SOMETHING WENT WRONG</p>
+              <h2>This screen could not be displayed</h2>
+              <p className="muted small">{message}</p>
+              <button type="button" className="btn primary block spaced-top" onClick={reload}>
+                Reload
+              </button>
+            </div>
+          </section>
+        </div>
+      );
+    }
+    return (
+      <div className="panel">
+        <div className="empty">
+          <div className="empty-title">This page hit an error</div>
+          <p>{message}</p>
+          <button type="button" className="btn primary" onClick={reload}>
+            Reload page
+          </button>
+        </div>
+      </div>
+    );
+  }
+}
 
 /* ---------------- account modal ---------------- */
 
@@ -320,7 +373,11 @@ function Shell() {
         </header>
 
         <main className="page" id="main" tabIndex={-1}>
-          <PageComp key={`${page}:${activeCompany?.id || "none"}`} />
+          <ErrorBoundary key={`${page}:${activeCompany?.id || "none"}`}>
+            <Suspense fallback={<LoadingPanel label="Loading page…" />}>
+              <PageComp />
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 
@@ -475,6 +532,16 @@ function AppRoot() {
 
 export default function App() {
   const match = window.location.pathname.match(/^\/q\/([A-Za-z0-9_-]{6,64})\/?$/);
-  if (match) return <QrLanding publicId={match[1]} />;
-  return <AppRoot />;
+  if (match) {
+    return (
+      <ErrorBoundary full>
+        <QrLanding publicId={match[1]} />
+      </ErrorBoundary>
+    );
+  }
+  return (
+    <ErrorBoundary full>
+      <AppRoot />
+    </ErrorBoundary>
+  );
 }

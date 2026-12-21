@@ -589,7 +589,8 @@ function ConditionModal({ asset, onClose, onSaved }) {
 }
 
 function AssetDetailModal({ id, refs, onRefsChanged, onClose, onChanged }) {
-  const { can, isPlatform, toast, confirm, refresh } = useApp();
+  const { can, isPlatform, hasFeature, toast, confirm, refresh } = useApp();
+  const labelsEnabled = hasFeature("labels");
   const [tab, setTab] = useState("details");
   const [modal, setModal] = useState("");
   const [qrOpen, setQrOpen] = useState(false);
@@ -675,8 +676,10 @@ function AssetDetailModal({ id, refs, onRefsChanged, onClose, onChanged }) {
               <span className="pill gray">{asset.location?.name || "—"}</span>
             </div>
             <div className="toolbar-inline">
-              <button type="button" className="btn sm subtle" onClick={() => setQrOpen(true)}><Icon name="tag" size={14} /> QR</button>
-              {isPlatform && can("labels_print") ? (
+              {labelsEnabled ? (
+                <button type="button" className="btn sm subtle" onClick={() => setQrOpen(true)}><Icon name="tag" size={14} /> QR</button>
+              ) : null}
+              {labelsEnabled && isPlatform && can("labels_print") ? (
                 <DownloadButton path={`/assets/${asset.id}/label.pdf`} filename={`label-${asset.assetNumber}.pdf`} label="Label PDF" className="btn sm subtle" />
               ) : null}
               {isPlatform && can("assets_manage") ? <button type="button" className="btn sm subtle" onClick={() => setModal("edit")}><Icon name="edit" size={14} /> Edit</button> : null}
@@ -847,7 +850,9 @@ function AssetDetailModal({ id, refs, onRefsChanged, onClose, onChanged }) {
 }
 
 export default function Assets() {
-  const { activeCompany, can, isPlatform, params, refresh, navigate } = useApp();
+  const { activeCompany, can, isPlatform, hasFeature, params, refresh, navigate } = useApp();
+  const labelsEnabled = hasFeature("labels");
+  const importExportEnabled = hasFeature("import_export");
   const companyId = activeCompany?.id || "";
   const [q, setQ] = useState(params.q || "");
   const [status, setStatus] = useState("");
@@ -937,13 +942,13 @@ export default function Assets() {
         title="Assets"
         sub={isPlatform ? `Register for ${activeCompany.name} · ${activeCompany.code}` : `Showing ${activeCompany.name} only`}
       >
-        {can("export") ? (
+        {importExportEnabled && can("export") ? (
           <>
             <DownloadButton path={`/assets/export.xlsx${exportQs}`} filename="assets-export.xlsx" label="Export XLSX" className="btn subtle" />
             <DownloadButton path={`/assets/export.csv${exportQs}`} filename="assets-export.csv" label="CSV" className="btn subtle" icon={null} />
           </>
         ) : null}
-        {isPlatform && can("import") ? (
+        {importExportEnabled && isPlatform && can("import") ? (
           <button type="button" className="btn subtle" onClick={() => navigate("import")}>Import</button>
         ) : null}
         {isPlatform && can("assets_manage") ? (
@@ -990,7 +995,7 @@ export default function Assets() {
             <p>{total} asset{total === 1 ? "" : "s"} · {selected.size} selected</p>
           </div>
           <div className="toolbar-inline">
-            {isPlatform && can("labels_print") && selected.size ? (
+            {labelsEnabled && isPlatform && can("labels_print") && selected.size ? (
               <DownloadButton path={`/assets/labels.pdf?ids=${[...selected].join(",")}`} filename="asset-labels.pdf" label={`Print ${selected.size} label${selected.size === 1 ? "" : "s"}`} className="btn sm subtle" icon="print" />
             ) : null}
           </div>
@@ -1002,7 +1007,7 @@ export default function Assets() {
               <table className="data">
                 <thead>
                   <tr>
-                    {isPlatform && can("labels_print") ? <th style={{ width: 34 }}><span className="sr-only">Select</span></th> : null}
+                    {labelsEnabled && isPlatform && can("labels_print") ? <th style={{ width: 34 }}><span className="sr-only">Select</span></th> : null}
                     <th>Asset</th>
                     <th>Type / category</th>
                     <th>Location</th>
@@ -1015,7 +1020,7 @@ export default function Assets() {
                 <tbody>
                   {items.map((a) => (
                     <tr key={a.id} className="click-row" onClick={() => setDetailId(a.id)}>
-                      {isPlatform && can("labels_print") ? (
+                      {labelsEnabled && isPlatform && can("labels_print") ? (
                         <td onClick={(e) => e.stopPropagation()}>
                           <input type="checkbox" checked={selected.has(a.id)} onChange={() => toggleSelect(a.id)} aria-label={`Select ${a.assetNumber}`} />
                         </td>

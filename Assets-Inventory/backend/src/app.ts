@@ -55,7 +55,10 @@ export function createApp(): Express {
   );
 
   const allowedOrigins = new Set(config.corsOrigins);
-  const localDevOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+  // In development, also accept private-network origins so `npm run dev:host`
+  // works from phones/tablets on the same LAN.
+  const localDevOrigin =
+    /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d+)?$/;
   app.use(
     cors({
       origin(origin, callback) {
@@ -81,14 +84,20 @@ export function createApp(): Express {
 
   const health = ah(async (_req, res) => {
     let database = "ok";
+    let rls = "unknown";
     try {
-      await getPrisma().$queryRaw`SELECT 1`;
+      const rows = await getPrisma().$queryRaw<Array<{ rolsuper: boolean; rolbypassrls: boolean }>>`
+        SELECT r.rolsuper, r.rolbypassrls FROM pg_roles r WHERE r.rolname = current_user
+      `;
+      const role = rows[0];
+      if (role) rls = role.rolsuper || role.rolbypassrls ? "bypassed" : "enforced";
     } catch {
       database = "error";
     }
     res.status(database === "ok" ? 200 : 503).json({
       status: database === "ok" ? "ok" : "degraded",
       database,
+      rls,
       time: new Date().toISOString(),
     });
   });
