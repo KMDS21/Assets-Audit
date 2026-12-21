@@ -4,14 +4,24 @@ import { useApp } from "../context.jsx";
 import { Icon, Modal, PageHead, Tabs, humanize } from "../ui.jsx";
 import { EmptyPanel, ErrorPanel, LoadingPanel, useApi } from "../backend-ui.jsx";
 
-function SimpleModal({ open, title, sub, onClose, onSubmit, submitLabel = "Save", children, busy, error }) {
+const COMMON_ASSET_FIELDS = ["Brand", "Model", "Serial number", "Supplier", "Purchase date", "Condition"];
+const EXTRA_FIELD_TYPES = [
+  { value: "TEXT", label: "Text" },
+  { value: "NUMBER", label: "Number" },
+  { value: "DATE", label: "Date" },
+  { value: "SELECT", label: "Dropdown" },
+  { value: "BOOLEAN", label: "Yes / No" },
+];
+
+function SimpleModal({ open, title, sub, onClose, onSubmit, submitLabel = "Save", children, busy, error, wide }) {
   return (
     <Modal
       open={open}
       onClose={onClose}
       title={title}
       sub={sub}
-      narrow
+      narrow={!wide}
+      wide={wide}
       foot={
         <>
           <button type="button" className="btn subtle" onClick={onClose}>Cancel</button>
@@ -33,12 +43,14 @@ function CatalogueTab({ companyId, onChange }) {
   const types = useApi((signal) => api(`/companies/${companyId}/asset-types`, { signal }), [companyId]);
   const [modal, setModal] = useState(null);
   const [form, setForm] = useState({ code: "", name: "", numberingPattern: "", categoryId: "", categoryText: "" });
+  const [extraFields, setExtraFields] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   const openCategory = (c) => {
     setModal({ kind: "category", row: c });
     setForm({ code: c?.code || "", name: c?.name || "", numberingPattern: c?.numberingPattern || "", categoryId: "", categoryText: "" });
+    setExtraFields([]);
     setError("");
   };
   const openType = (t) => {
@@ -53,7 +65,49 @@ function CatalogueTab({ companyId, onChange }) {
       categoryId: t?.categoryId || initialCategory?.id || "",
       categoryText: initialCategory?.name || "",
     });
+    setExtraFields(
+      (t?.fields || [])
+        .filter((f) => !f.archivedAt)
+        .map((f, index) => ({
+          uid: f.id || `f${index}-${Date.now()}`,
+          id: f.id,
+          label: f.label || "",
+          fieldType: f.fieldType || "TEXT",
+          optionsText: (f.options || []).join(", "),
+          isRequired: Boolean(f.isRequired),
+        })),
+    );
     setError("");
+  };
+
+  const addExtraField = () => {
+    setExtraFields((list) => [
+      ...list,
+      {
+        uid: `new-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: null,
+        label: "",
+        fieldType: "TEXT",
+        optionsText: "",
+        isRequired: false,
+      },
+    ]);
+  };
+  const updateExtraField = (uid, patch) => {
+    setExtraFields((list) => list.map((f) => (f.uid === uid ? { ...f, ...patch } : f)));
+  };
+  const removeExtraField = (uid) => {
+    setExtraFields((list) => list.filter((f) => f.uid !== uid));
+  };
+  const moveExtraField = (uid, direction) => {
+    setExtraFields((list) => {
+      const index = list.findIndex((f) => f.uid === uid);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= list.length) return list;
+      const next = [...list];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
   };
 
   const onCategoryTextChange = (value) => {
@@ -79,8 +133,19 @@ function CatalogueTab({ companyId, onChange }) {
         else await api(`/companies/${companyId}/categories`, { method: "POST", body });
         categories.reload();
       } else {
-        if (modal.row) await api(`/companies/${companyId}/asset-types/${modal.row.id}`, { method: "PATCH", body: { categoryId: form.categoryId, code: form.code, name: form.name } });
-        else await api(`/companies/${companyId}/asset-types`, { method: "POST", body: { categoryId: form.categoryId, code: form.code, name: form.name } });
+        const fields = extraFields.map((f) => ({
+          ...(f.id ? { id: f.id } : {}),
+          label: f.label.trim(),
+          fieldType: f.fieldType,
+          options:
+            f.fieldType === "SELECT"
+              ? f.optionsText.split(",").map((s) => s.trim()).filter(Boolean)
+              : [],
+          isRequired: Boolean(f.isRequired),
+        }));
+        const body = { categoryId: form.categoryId, code: form.code, name: form.name, fields };
+        if (modal.row) await api(`/companies/${companyId}/asset-types/${modal.row.id}`, { method: "PATCH", body });
+        else await api(`/companies/${companyId}/asset-types`, { method: "POST", body });
         types.reload();
       }
       toast("Catalogue saved");
@@ -154,13 +219,14 @@ function CatalogueTab({ companyId, onChange }) {
           {types.loading && !types.data ? <LoadingPanel /> : types.error && !types.data ? <ErrorPanel error={types.error} onRetry={types.reload} /> : (
             <div className="table-wrap">
               <table className="data compact">
-                <thead><tr><th>Code</th><th>Name</th><th>Category</th><th aria-label="Actions" /></tr></thead>
+                <thead><tr><th>Code</th><th>Name</th><th>Category</th><th>Extra fields</th><th aria-label="Actions" /></tr></thead>
                 <tbody>
                   {typeItems.map((t) => (
                     <tr key={t.id}>
                       <td className="mono">{t.code}</td>
                       <td><b>{t.name}</b></td>
                       <td>{catItems.find((c) => c.id === t.categoryId)?.name || "—"}</td>
+                      <td>{(t.fields || []).filter((f) => !f.archivedAt).length}</td>
                       <td><div className="toolbar-inline table-actions"><button type="button" className="btn sm subtle" onClick={() => openType(t)}>Edit</button><button type="button" className="btn sm ghost" onClick={() => removeType(t)}>Delete</button></div></td>
                     </tr>
                   ))}
@@ -171,8 +237,9 @@ function CatalogueTab({ companyId, onChange }) {
           )}
         </section>
       </div>
-      <SimpleModal open={Boolean(modal)} title={modal?.row ? `Edit ${modal.kind}` : `Add ${modal?.kind || "entry"}`} onClose={() => setModal(null)} onSubmit={submit} busy={busy} error={error}>
+      <SimpleModal open={Boolean(modal)} wide={modal?.kind === "type"} title={modal?.row ? `Edit ${modal.kind}` : `Add ${modal?.kind || "entry"}`} onClose={() => setModal(null)} onSubmit={submit} busy={busy} error={error}>
         {modal?.kind === "type" ? (
+          <>
           <div className="field">
             <label htmlFor="typeCategory">Category *</label>
             <input
@@ -189,12 +256,67 @@ function CatalogueTab({ companyId, onChange }) {
             </datalist>
             <small>Type the category name or code, or pick one from the list.</small>
           </div>
+          <div className="field">
+            <label>Common fields (always included)</label>
+            <div className="chip-row">
+              {COMMON_ASSET_FIELDS.map((label) => <span key={label} className="pill gray">{label}</span>)}
+            </div>
+            <small>Every asset of this type shows these six fields. They cannot be hidden or removed.</small>
+          </div>
+          </>
         ) : null}
         <div className="form-grid two">
           <div className="field"><label>Code *</label><input value={form.code} onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))} maxLength={20} required /></div>
           <div className="field"><label>Name *</label><input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} maxLength={160} required /></div>
           {modal?.kind === "category" ? <div className="field full"><label>Numbering pattern override</label><input className="mono" value={form.numberingPattern} onChange={(e) => setForm((f) => ({ ...f, numberingPattern: e.target.value }))} maxLength={120} placeholder="Leave blank for the company pattern" /></div> : null}
         </div>
+        {modal?.kind === "type" ? (
+          <div className="field-builder">
+            <div className="field-builder-head">
+              <div>
+                <b>Extra fields</b>
+                <small>Fields shown only for this asset type (for example OS, RAM, storage). Removing a field archives it so existing values stay readable.</small>
+              </div>
+              <button type="button" className="btn subtle sm" onClick={addExtraField}><Icon name="plus" size={14} /> Add field</button>
+            </div>
+            {!extraFields.length ? <div className="empty small">No extra fields yet.</div> : null}
+            {extraFields.map((f, index) => (
+              <div className="field-builder-row" key={f.uid}>
+                <div className="field-builder-main">
+                  <div className="field">
+                    <label>Field label *</label>
+                    <input value={f.label} onChange={(e) => updateExtraField(f.uid, { label: e.target.value })} maxLength={120} placeholder="e.g. Operating system" required />
+                  </div>
+                  <div className="field">
+                    <label>Type</label>
+                    <select value={f.fieldType} onChange={(e) => updateExtraField(f.uid, { fieldType: e.target.value })}>
+                      {EXTRA_FIELD_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Required</label>
+                    <label className="check-line">
+                      <input type="checkbox" checked={Boolean(f.isRequired)} onChange={(e) => updateExtraField(f.uid, { isRequired: e.target.checked })} />
+                      <span>Required</span>
+                    </label>
+                  </div>
+                </div>
+                {f.fieldType === "SELECT" ? (
+                  <div className="field">
+                    <label>Dropdown options *</label>
+                    <input value={f.optionsText} onChange={(e) => updateExtraField(f.uid, { optionsText: e.target.value })} placeholder="Option A, Option B, Option C" />
+                    <small>Separate options with commas. Options already used by assets cannot be removed.</small>
+                  </div>
+                ) : null}
+                <div className="field-builder-actions">
+                  <button type="button" className="btn sm subtle" onClick={() => moveExtraField(f.uid, -1)} disabled={index === 0} aria-label="Move field up">↑</button>
+                  <button type="button" className="btn sm subtle" onClick={() => moveExtraField(f.uid, 1)} disabled={index === extraFields.length - 1} aria-label="Move field down">↓</button>
+                  <button type="button" className="btn sm ghost danger" onClick={() => removeExtraField(f.uid)}><Icon name="trash" size={14} /> Remove</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </SimpleModal>
     </>
   );

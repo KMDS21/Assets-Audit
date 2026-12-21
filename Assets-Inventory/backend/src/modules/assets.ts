@@ -13,6 +13,11 @@ import {
 } from "@assetflow/shared";
 import { authorizeCompany } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
+import {
+  asCustomFieldRecord,
+  assertCustomFieldValuesValid,
+  validateCustomFieldValues,
+} from "../lib/custom-fields.ts";
 import { queryAssetRows } from "../services/asset-query.service.ts";
 import {
   auditActor,
@@ -162,11 +167,52 @@ export function assetsRouter(): Router {
         }
 
         // Validate type/location references.
-        if (input.typeId !== undefined && input.typeId !== asset.typeId) {
+        const typeChanged = input.typeId !== undefined && input.typeId !== asset.typeId;
+        let targetTypeFields: Array<{
+          id: string;
+          key: string;
+          label: string;
+          fieldType: string;
+          options: string[];
+          isRequired: boolean;
+          sortOrder: number;
+          archivedAt: Date | null;
+        }> = [];
+        if (typeChanged) {
           const type = await tx.assetType.findFirst({
             where: { id: input.typeId, category: { companyId: company.id } },
+            include: {
+              fields: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+            },
           });
           if (!type) throw badRequest("Select a valid asset type.", "ASSET_TYPE_NOT_FOUND", { field: "typeId" });
+          targetTypeFields = type.fields;
+        }
+
+        // Custom fields are validated against the selected type. Changing the
+        // type clears old type-specific values and requires values for the new type.
+        let nextCustomFields: Prisma.InputJsonValue | undefined;
+        if (typeChanged) {
+          const validation = validateCustomFieldValues(
+            targetTypeFields,
+            input.customFields ?? {},
+            { enforceRequired: true },
+          );
+          assertCustomFieldValuesValid(validation);
+          nextCustomFields = validation.values as Prisma.InputJsonValue;
+        } else if (input.customFields !== undefined) {
+          const currentType = await tx.assetType.findUniqueOrThrow({
+            where: { id: asset.typeId },
+            include: {
+              fields: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+            },
+          });
+          const validation = validateCustomFieldValues(currentType.fields, input.customFields, {
+            preserveArchived: asCustomFieldRecord(asset.customFields),
+            enforceRequired: true,
+          });
+          assertCustomFieldValuesValid(validation);
+          nextCustomFields = validation.values as Prisma.InputJsonValue;
         }
         let newLocationId: string | undefined;
         if (input.locationId !== undefined && input.locationId !== asset.locationId) {
@@ -187,6 +233,7 @@ export function assetsRouter(): Router {
         if (input.model !== undefined) updateData.model = input.model ?? null;
         if (input.serialNumber !== undefined) updateData.serialNumber = input.serialNumber ?? null;
         if (input.specifications !== undefined) updateData.specifications = input.specifications ?? null;
+        if (nextCustomFields !== undefined) updateData.customFields = nextCustomFields;
         if (input.supplier !== undefined) updateData.supplier = input.supplier ?? null;
         if (input.purchaseDate !== undefined) updateData.purchaseDate = parseDateOnly(input.purchaseDate);
         if (input.notes !== undefined) updateData.notes = input.notes ?? null;

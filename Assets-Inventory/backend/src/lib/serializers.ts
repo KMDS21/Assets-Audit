@@ -11,8 +11,15 @@ import {
 import { formatDateOnly } from "./http.ts";
 import { deriveWarrantyState, warrantyDaysLeft } from "./warranty.ts";
 
+const assetTypeFieldsOrder = [{ sortOrder: "asc" as const }, { createdAt: "asc" as const }];
+
 export const assetInclude = {
-  type: { include: { category: true } },
+  type: {
+    include: {
+      category: true,
+      fields: { orderBy: assetTypeFieldsOrder },
+    },
+  },
   location: true,
   holder: true,
   company: true,
@@ -31,6 +38,7 @@ export const assetListInclude = {
       name: true,
       createdAt: true,
       updatedAt: true,
+      fields: { orderBy: assetTypeFieldsOrder },
       category: {
         select: {
           id: true,
@@ -123,6 +131,34 @@ export function serializeCategory(cat: {
   };
 }
 
+export function serializeAssetTypeField(field: {
+  id: string;
+  typeId: string;
+  label: string;
+  key: string;
+  fieldType: string;
+  options: string[];
+  isRequired: boolean;
+  sortOrder: number;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  return {
+    id: field.id,
+    typeId: field.typeId,
+    label: field.label,
+    key: field.key,
+    fieldType: field.fieldType,
+    options: field.options ?? [],
+    isRequired: field.isRequired,
+    sortOrder: field.sortOrder,
+    archivedAt: field.archivedAt ? field.archivedAt.toISOString() : null,
+    createdAt: field.createdAt.toISOString(),
+    updatedAt: field.updatedAt.toISOString(),
+  };
+}
+
 export function serializeAssetType(type: {
   id: string;
   categoryId: string;
@@ -130,12 +166,26 @@ export function serializeAssetType(type: {
   name: string;
   createdAt: Date;
   updatedAt: Date;
+  fields?: Array<{
+    id: string;
+    typeId: string;
+    label: string;
+    key: string;
+    fieldType: string;
+    options: string[];
+    isRequired: boolean;
+    sortOrder: number;
+    archivedAt: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+  }>;
 }) {
   return {
     id: type.id,
     categoryId: type.categoryId,
     code: type.code,
     name: type.name,
+    fields: (type.fields ?? []).map(serializeAssetTypeField),
     createdAt: type.createdAt.toISOString(),
     updatedAt: type.updatedAt.toISOString(),
   };
@@ -232,6 +282,10 @@ export function serializeRole(
 
 export function serializeAsset(asset: AssetFull | AssetListFull) {
   const warnDays = asset.company.warrantyWarnDays;
+  const customFields =
+    asset.customFields && typeof asset.customFields === "object" && !Array.isArray(asset.customFields)
+      ? (asset.customFields as Record<string, unknown>)
+      : {};
   return {
     id: asset.id,
     companyId: asset.companyId,
@@ -250,6 +304,7 @@ export function serializeAsset(asset: AssetFull | AssetListFull) {
     model: asset.model,
     serialNumber: asset.serialNumber,
     specifications: asset.specifications,
+    customFields,
     supplier: asset.supplier,
     purchaseDate: formatDateOnly(asset.purchaseDate),
     hasWarranty: asset.hasWarranty,

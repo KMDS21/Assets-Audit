@@ -27,11 +27,20 @@ import {
   rolePermissionsSchema,
   settingsUpdateSchema,
   sanitizeCompanyPermissions,
+  type AssetTypeFieldType,
   type PermissionKey,
   type RoleKey,
 } from "@assetflow/shared";
 import { accessibleCompanyIds, authorizeCompany } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
+import {
+  asCustomFieldRecord,
+  customFieldHasValue,
+  fieldLabelToken,
+  generateFieldKey,
+  isReservedFieldLabel,
+  normalizeFieldOptions,
+} from "../lib/custom-fields.ts";
 import { badRequest, conflict, forbidden, notFound } from "../lib/errors.ts";
 import { ah, body, query, uuidParam } from "../lib/http.ts";
 import { countCompanyLocations } from "../lib/locations.ts";
@@ -56,6 +65,72 @@ const companyListQuery = z.object({
 
 function auditActor(actor: { userId: string; name: string; roleKey: string }) {
   return { userId: actor.userId, name: actor.name, roleKey: actor.roleKey };
+}
+
+const assetTypeFieldsInclude = {
+  fields: { orderBy: [{ sortOrder: "asc" as const }, { createdAt: "asc" as const }] },
+} satisfies Prisma.AssetTypeInclude;
+
+type AssetTypeFieldInput = {
+  id?: string;
+  label: string;
+  fieldType: AssetTypeFieldType;
+  options?: string[];
+  isRequired?: boolean;
+};
+
+function normalizeAssetTypeFieldInputs(inputs: AssetTypeFieldInput[]) {
+  const seenTokens = new Set<string>();
+  return inputs.map((field, index) => {
+    const label = field.label.trim();
+    const token = fieldLabelToken(label);
+    if (isReservedFieldLabel(label)) {
+      throw badRequest(`"${label}" is reserved for a common asset field.`, "FIELD_LABEL_RESERVED", {
+        field: label,
+      });
+    }
+    if (seenTokens.has(token)) {
+      throw badRequest(`Field labels must be unique for an asset type ("${label}" is duplicated).`, "FIELD_LABEL_DUPLICATE", {
+        field: label,
+      });
+    }
+    seenTokens.add(token);
+    const options = normalizeFieldOptions(field.fieldType, field.options);
+    if (field.fieldType === "SELECT" && options.length === 0) {
+      throw badRequest(`Dropdown field "${label}" needs at least one option.`, "FIELD_OPTIONS_REQUIRED", {
+        field: label,
+      });
+    }
+    return {
+      id: field.id,
+      label,
+      fieldType: field.fieldType,
+      options,
+      isRequired: Boolean(field.isRequired),
+      sortOrder: index,
+    };
+  });
+}
+
+function optionsChanged(previous: string[], next: string[]): boolean {
+  if (previous.length !== next.length) return true;
+  return previous.some((option, index) => option.toLowerCase() !== (next[index] ?? "").toLowerCase());
+}
+
+/** Collect stored values per custom field id for every asset of one type. */
+async function loadTypeFieldUsage(tx: Db, typeId: string): Promise<Map<string, unknown[]>> {
+  const assets = await tx.asset.findMany({ where: { typeId }, select: { customFields: true } });
+  const usage = new Map<string, unknown[]>();
+  for (const asset of assets) {
+    const values = asCustomFieldRecord(asset.customFields);
+    for (const fieldId of Object.keys(values)) {
+      if (!customFieldHasValue(values, fieldId)) continue;
+      const arr = usage.get(fieldId) ?? [];
+      arr.push(values[fieldId]);
+      usage.set(fieldId, arr);
+    }
+  }
+  return usage;
 }
 
 export function companyPayload(company: Company, counts?: Record<string, number>) {
@@ -632,7 +707,7 @@ export function companiesRouter(): Router {
         const rows = await tx.assetCategory.findMany({
           where: { companyId },
           orderBy: { code: "asc" },
-          include: { types: { orderBy: { code: "asc" } } },
+          include: { types: { orderBy: { code: "asc" }, include: assetTypeFieldsInclude } },
         });
         return rows.map((c) => ({
           ...serializeCategory(c),
@@ -771,7 +846,10 @@ export function companiesRouter(): Router {
         const rows = await tx.assetType.findMany({
           where: { category: { companyId } },
           orderBy: [{ category: { code: "asc" } }, { code: "asc" }],
-          include: { category: { select: { id: true, code: true, name: true } } },
+          include: {
+            category: { select: { id: true, code: true, name: true } },
+            ...assetTypeFieldsInclude,
+          },
         });
         return rows.map((t) => ({
           ...serializeAssetType(t),
@@ -799,8 +877,28 @@ export function companiesRouter(): Router {
           where: { categoryId: category.id, code: { equals: code, mode: "insensitive" } },
         });
         if (clash) throw conflict("An asset type with that code already exists in this category.", "TYPE_CODE_TAKEN");
+        const normalizedFields = normalizeAssetTypeFieldInputs(input.fields ?? []);
+        const existingKeys = new Set<string>();
+        const fieldCreates = normalizedFields.map((field) => {
+          const key = generateFieldKey(field.label, existingKeys);
+          existingKeys.add(key);
+          return {
+            label: field.label,
+            key,
+            fieldType: field.fieldType,
+            options: field.options,
+            isRequired: field.isRequired,
+            sortOrder: field.sortOrder,
+          };
+        });
         const type = await tx.assetType.create({
-          data: { categoryId: category.id, code, name: input.name },
+          data: {
+            categoryId: category.id,
+            code,
+            name: input.name,
+            fields: fieldCreates.length ? { create: fieldCreates } : undefined,
+          },
+          include: assetTypeFieldsInclude,
         });
         await writeAudit(tx, {
           companyId: company.id,
@@ -810,6 +908,9 @@ export function companiesRouter(): Router {
           entityId: type.id,
           entityLabel: type.code,
           summary: `Created asset type ${type.name}`,
+          details: {
+            fields: normalizedFields.map((f) => ({ label: f.label, fieldType: f.fieldType, isRequired: f.isRequired })),
+          },
         });
         return serializeAssetType(type);
       });
@@ -830,6 +931,7 @@ export function companiesRouter(): Router {
         const company = await authorizeCompany(tx, actor, companyId);
         const type = await tx.assetType.findFirst({
           where: { id: typeId, category: { companyId: company.id } },
+          include: assetTypeFieldsInclude,
         });
         if (!type) throw notFound("Asset type not found.");
         let categoryId = type.categoryId;
@@ -856,17 +958,106 @@ export function companiesRouter(): Router {
             ...(input.name !== undefined ? { name: input.name } : {}),
           },
         });
+
+        if (input.fields !== undefined) {
+          const normalizedFields = normalizeAssetTypeFieldInputs(input.fields);
+          const activeFields = type.fields.filter((field) => !field.archivedAt);
+          const activeById = new Map(activeFields.map((field) => [field.id, field]));
+          const submittedIds = new Set<string>();
+          for (const field of normalizedFields) {
+            if (!field.id) continue;
+            if (submittedIds.has(field.id)) {
+              throw badRequest("Each extra field can only appear once.", "FIELD_DUPLICATE_ID", { field: field.label });
+            }
+            submittedIds.add(field.id);
+            const existing = activeById.get(field.id);
+            if (!existing) {
+              throw badRequest(`Field "${field.label}" no longer exists on this asset type.`, "FIELD_NOT_FOUND", {
+                field: field.label,
+              });
+            }
+          }
+
+          const usage = await loadTypeFieldUsage(tx, type.id);
+          const removedIds = activeFields.filter((field) => !submittedIds.has(field.id)).map((field) => field.id);
+          if (removedIds.length) {
+            await tx.assetTypeField.updateMany({
+              where: { id: { in: removedIds }, typeId: type.id },
+              data: { archivedAt: new Date() },
+            });
+          }
+
+          const usedKeys = new Set(type.fields.map((field) => field.key));
+          for (const field of normalizedFields) {
+            if (field.id) {
+              const existing = activeById.get(field.id)!;
+              const usedValues = usage.get(existing.id) ?? [];
+              if (field.fieldType !== existing.fieldType && usedValues.length > 0) {
+                throw conflict(
+                  `Cannot change the field type of "${existing.label}" because assets already have values for it.`,
+                  "FIELD_TYPE_IN_USE",
+                  { field: existing.label },
+                );
+              }
+              if (existing.fieldType === "SELECT" && field.fieldType === "SELECT" && optionsChanged(existing.options, field.options)) {
+                const nextOptions = new Set(field.options.map((option) => option.toLowerCase()));
+                const removedOption = usedValues.find((value) => !nextOptions.has(String(value).toLowerCase()));
+                if (removedOption !== undefined) {
+                  throw conflict(
+                    `Cannot remove dropdown option "${String(removedOption)}" because assets already use it.`,
+                    "FIELD_OPTION_IN_USE",
+                    { field: existing.label, option: String(removedOption) },
+                  );
+                }
+              }
+              await tx.assetTypeField.update({
+                where: { id: existing.id },
+                data: {
+                  label: field.label,
+                  fieldType: field.fieldType,
+                  options: field.options,
+                  isRequired: field.isRequired,
+                  sortOrder: field.sortOrder,
+                },
+              });
+            } else {
+              const key = generateFieldKey(field.label, usedKeys);
+              usedKeys.add(key);
+              await tx.assetTypeField.create({
+                data: {
+                  typeId: type.id,
+                  label: field.label,
+                  key,
+                  fieldType: field.fieldType,
+                  options: field.options,
+                  isRequired: field.isRequired,
+                  sortOrder: field.sortOrder,
+                },
+              });
+            }
+          }
+        }
+
+        const freshType = await tx.assetType.findUniqueOrThrow({
+          where: { id: type.id },
+          include: assetTypeFieldsInclude,
+        });
         await writeAudit(tx, {
           companyId: company.id,
           actor: auditActor(actor),
           action: "asset_type_updated",
           entityType: "asset_type",
           entityId: type.id,
-          entityLabel: updatedType.code,
-          summary: `Updated asset type ${updatedType.name}`,
-          details: input,
+          entityLabel: freshType.code,
+          summary: `Updated asset type ${freshType.name}`,
+          details: {
+            ...input,
+            ...(input.fields !== undefined
+              ? { fields: input.fields.map((f) => ({ id: f.id, label: f.label, fieldType: f.fieldType, isRequired: f.isRequired })) }
+              : {}),
+          },
         });
-        return serializeAssetType(updatedType);
+        return serializeAssetType(freshType);
       });
       res.json(updated);
     }),

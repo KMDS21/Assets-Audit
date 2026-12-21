@@ -22,9 +22,26 @@ import {
 const CONDITIONS = ["NEW", "GOOD", "FAIR", "POOR", "DAMAGED"];
 const EMPTY_REFS = { locations: [], categories: [], types: [], holders: [] };
 
+function hasCustomValue(value) {
+  return !(value === undefined || value === null || (typeof value === "string" && value.trim() === ""));
+}
+
+function formatCustomValue(field, value) {
+  if (!hasCustomValue(value)) return "-";
+  if (field.fieldType === "BOOLEAN") {
+    if (typeof value === "boolean") return value ? "Yes" : "No";
+    const normalized = String(value).trim().toLowerCase();
+    if (["true", "yes", "1", "y", "on"].includes(normalized)) return "Yes";
+    if (["false", "no", "0", "n", "off"].includes(normalized)) return "No";
+  }
+  if (field.fieldType === "DATE") return fmtDate(value);
+  return String(value);
+}
+
 function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
   const { activeCompany, toast } = useApp();
   const [form, setForm] = useState({});
+  const [customFields, setCustomFields] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const editing = Boolean(asset?.id);
@@ -33,6 +50,11 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
     if (!open) return;
     setError("");
     if (asset) {
+      const initialCustom = {};
+      for (const [key, value] of Object.entries(asset.customFields || {})) {
+        initialCustom[key] = typeof value === "boolean" ? value : value ?? "";
+      }
+      setCustomFields(initialCustom);
       setForm({
         name: asset.name || "",
         typeId: asset.typeId || "",
@@ -53,6 +75,7 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
         notes: asset.notes || "",
       });
     } else {
+      setCustomFields({});
       setForm({
         name: "",
         typeId: refs.types[0]?.id || "",
@@ -77,6 +100,16 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   const setBool = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.checked }));
+  const setCustomValue = (fieldId, value) => setCustomFields((prev) => ({ ...prev, [fieldId]: value }));
+  const selectedType =
+    refs.types.find((t) => t.id === form.typeId) ||
+    (asset?.type?.id === form.typeId ? asset.type : null);
+  const extraFields = (selectedType?.fields || []).filter((f) => !f.archivedAt);
+  const onTypeChange = (e) => {
+    const nextTypeId = e.target.value;
+    if (nextTypeId !== form.typeId) setCustomFields({});
+    setForm((f) => ({ ...f, typeId: nextTypeId }));
+  };
 
   const submit = async (e) => {
     e.preventDefault();
@@ -84,10 +117,21 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
     setError("");
     try {
       let saved = null;
+      const customPayload = {};
+      for (const field of extraFields) {
+        const raw = customFields[field.id];
+        customPayload[field.id] =
+          field.fieldType === "BOOLEAN"
+            ? Boolean(raw)
+            : raw === undefined || raw === null
+              ? ""
+              : String(raw);
+      }
       const common = {
         name: form.name,
         typeId: form.typeId,
         locationId: form.locationId,
+        customFields: customPayload,
         brand: form.brand || undefined,
         model: form.model || undefined,
         serialNumber: form.serialNumber || undefined,
@@ -158,7 +202,7 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
           </div>
           <div className="field">
             <label htmlFor="assetType">Type *</label>
-            <select id="assetType" value={form.typeId || ""} onChange={set("typeId")} required>
+            <select id="assetType" value={form.typeId || ""} onChange={onTypeChange} required>
               <option value="">Select type…</option>
               {refs.types.map((t) => {
                 const cat = refs.categories.find((c) => c.id === t.categoryId);
@@ -215,6 +259,48 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
               {CONDITIONS.map((c) => <option key={c} value={c}>{humanize(c)}</option>)}
             </select>
           </div>
+          {extraFields.length ? (
+            <div className="field full">
+              <div className="section-head"><h3>{selectedType?.name || "Type"} fields</h3><span className="muted small">Configured in Set-up</span></div>
+              <div className="form-grid two">
+                {extraFields.map((field) => (
+                  <div className="field" key={field.id}>
+                    <label htmlFor={`custom-${field.id}`}>{field.label}{field.isRequired ? " *" : ""}</label>
+                    {field.fieldType === "BOOLEAN" ? (
+                      <label className="check-line">
+                        <input
+                          id={`custom-${field.id}`}
+                          type="checkbox"
+                          checked={Boolean(customFields[field.id])}
+                          onChange={(e) => setCustomValue(field.id, e.target.checked)}
+                        />
+                        <span>{Boolean(customFields[field.id]) ? "Yes" : "No"}</span>
+                      </label>
+                    ) : field.fieldType === "SELECT" ? (
+                      <select
+                        id={`custom-${field.id}`}
+                        value={customFields[field.id] ?? ""}
+                        onChange={(e) => setCustomValue(field.id, e.target.value)}
+                        required={field.isRequired}
+                      >
+                        <option value="">Select...</option>
+                        {(field.options || []).map((option) => <option key={option} value={option}>{option}</option>)}
+                      </select>
+                    ) : (
+                      <input
+                        id={`custom-${field.id}`}
+                        type={field.fieldType === "NUMBER" ? "number" : field.fieldType === "DATE" ? "date" : "text"}
+                        step={field.fieldType === "NUMBER" ? "any" : undefined}
+                        value={customFields[field.id] ?? ""}
+                        onChange={(e) => setCustomValue(field.id, e.target.value)}
+                        required={field.isRequired}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
           <div className="field full">
             <label htmlFor="assetNotes">Notes</label>
             <textarea id="assetNotes" rows={2} value={form.notes || ""} onChange={set("notes")} maxLength={1000} />
@@ -708,7 +794,15 @@ function AssetDetailModal({ id, refs, onRefsChanged, onClose, onChanged }) {
                 <div className="detail-item"><small>Warranty</small><b>{asset.hasWarranty ? `${fmtDate(asset.warrantyStart)} → ${fmtDate(asset.warrantyEnd)}` : "None"}</b></div>
                 <div className="detail-item"><small>Registered</small><b>{fmtDateTime(asset.createdAt)}</b></div>
                 <div className="detail-item"><small>Last updated</small><b>{fmtDateTime(asset.updatedAt)}</b></div>
-                <div className="detail-item"><small>Notes</small><b>{asset.notes || "—"}</b></div>
+                <div className="detail-item"><small>Notes</small><b>{asset.notes || "-"}</b></div>
+                {(asset.type?.fields || [])
+                  .filter((field) => !field.archivedAt || hasCustomValue((asset.customFields || {})[field.id]))
+                  .map((field) => (
+                    <div className="detail-item" key={field.id}>
+                      <small>{field.label}{field.archivedAt ? " (archived)" : ""}</small>
+                      <b>{formatCustomValue(field, (asset.customFields || {})[field.id])}</b>
+                    </div>
+                  ))}
               </div>
 
               {isPlatform ? (

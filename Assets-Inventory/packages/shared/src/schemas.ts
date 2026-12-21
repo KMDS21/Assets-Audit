@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   ASSET_CONDITIONS,
   ASSET_STATUSES,
+  ASSET_TYPE_FIELD_TYPES,
   COMPANY_STATUSES,
 } from "./enums.ts";
 import { ROLE_KEYS } from "./permissions.ts";
@@ -125,17 +126,29 @@ export const categorySchema = z.object({
 
 export const categoryUpdateSchema = categorySchema.partial();
 
+export const assetTypeFieldInputSchema = z.object({
+  id: uuidSchema.optional(),
+  label: requiredText("Field label", 120),
+  fieldType: z.enum(ASSET_TYPE_FIELD_TYPES),
+  options: z.array(z.string().trim().min(1, "Options cannot be blank.").max(120)).max(100).optional(),
+  isRequired: z.boolean().optional(),
+});
+
 export const assetTypeSchema = z.object({
   categoryId: uuidSchema,
   code: requiredCode("Type code", 20),
   name: requiredText("Type name", 160),
+  fields: z.array(assetTypeFieldInputSchema).max(100).optional(),
 });
 
 export const assetTypeUpdateSchema = z.object({
   categoryId: uuidSchema.optional(),
   code: z.string().trim().min(1).max(20).optional(),
   name: z.string().trim().min(1).max(160).optional(),
+  fields: z.array(assetTypeFieldInputSchema).max(100).optional(),
 });
+
+export const customFieldsSchema = z.record(z.string(), z.unknown());
 
 export const settingsUpdateSchema = z.object({
   assetNumberPattern: z.string().trim().min(1).max(120).optional(),
@@ -216,6 +229,7 @@ export const assetCreateSchema = z.object({
   model: optionalText(120),
   serialNumber: optionalText(160),
   specifications: optionalText(2000),
+  customFields: customFieldsSchema.optional(),
   supplier: optionalText(200),
   purchaseDate: isoDate.optional(),
   hasWarranty: z.boolean().optional().default(false),
@@ -236,6 +250,7 @@ export const assetUpdateSchema = z.object({
   model: z.preprocess(emptyToUndefined, z.string().trim().max(120).nullable().optional()),
   serialNumber: z.preprocess(emptyToUndefined, z.string().trim().max(160).nullable().optional()),
   specifications: z.preprocess(emptyToUndefined, z.string().trim().max(2000).nullable().optional()),
+  customFields: customFieldsSchema.optional(),
   supplier: z.preprocess(emptyToUndefined, z.string().trim().max(200).nullable().optional()),
   purchaseDate: z.preprocess(emptyToUndefined, z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional()),
   notes: z.preprocess(emptyToUndefined, z.string().trim().max(1000).nullable().optional()),

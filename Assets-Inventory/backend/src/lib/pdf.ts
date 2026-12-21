@@ -208,8 +208,9 @@ export async function generateAssetsPdf(args: {
   companyName: string;
   generatedAt: string;
   rows: Array<Record<string, unknown>>;
+  extraColumns?: AssetsPdfColumn[];
 }): Promise<Buffer> {
-  const columns: AssetsPdfColumn[] = [
+  const baseColumns: AssetsPdfColumn[] = [
     { key: "assetNumber", header: "Asset number", width: 88 },
     { key: "name", header: "Name", width: 132 },
     { key: "category", header: "Category", width: 82 },
@@ -219,9 +220,17 @@ export async function generateAssetsPdf(args: {
     { key: "conditionLabel", header: "Condition", width: 60 },
     { key: "holderName", header: "Holder", width: 105 },
     { key: "serialNumber", header: "Serial number", width: 92 },
+    ...(args.extraColumns ?? []),
   ];
   const doc = new PDFDocument({ size: "A4", layout: "landscape", margin: 28, bufferPages: true });
   const left = 28;
+  const availableWidth = doc.page.width - left * 2;
+  const rawWidth = baseColumns.reduce((sum, col) => sum + col.width, 0);
+  const widthScale = rawWidth > availableWidth ? availableWidth / rawWidth : 1;
+  const columns: AssetsPdfColumn[] = baseColumns.map((col) => ({
+    ...col,
+    width: col.width * widthScale,
+  }));
   const tableWidth = columns.reduce((sum, col) => sum + col.width, 0);
   const rowHeight = 17;
   const top = 28;

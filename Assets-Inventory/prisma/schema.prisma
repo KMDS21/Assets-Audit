@@ -44,6 +44,14 @@ enum MovementType {
   UNASSIGNED
 }
 
+enum AssetTypeFieldType {
+  TEXT
+  NUMBER
+  DATE
+  SELECT
+  BOOLEAN
+}
+
 model Company {
   id                 String        @id @default(uuid()) @db.Uuid
   /// Case-insensitive uniqueness for live companies is enforced by the partial
@@ -262,18 +270,39 @@ model AssetCategory {
 }
 
 model AssetType {
-  id         String        @id @default(uuid()) @db.Uuid
-  categoryId String        @db.Uuid
+  id         String           @id @default(uuid()) @db.Uuid
+  categoryId String           @db.Uuid
   code       String
   name       String
-  createdAt  DateTime      @default(now())
-  updatedAt  DateTime      @updatedAt
-  category   AssetCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+  category   AssetCategory    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   assets     Asset[]
+  fields     AssetTypeField[]
 
   @@unique([categoryId, code])
   @@index([categoryId])
   @@map("asset_types")
+}
+
+model AssetTypeField {
+  id         String             @id @default(uuid()) @db.Uuid
+  typeId     String             @db.Uuid
+  label      String
+  key        String
+  fieldType  AssetTypeFieldType @default(TEXT)
+  options    String[]           @default([])
+  isRequired Boolean            @default(false)
+  sortOrder  Int                @default(0)
+  archivedAt DateTime?
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+  type       AssetType          @relation(fields: [typeId], references: [id], onDelete: Cascade)
+
+  @@unique([typeId, key])
+  @@index([typeId])
+  @@index([typeId, sortOrder])
+  @@map("asset_type_fields")
 }
 
 model NumberSeries {
@@ -321,6 +350,7 @@ model Asset {
   model              String?
   serialNumber       String?
   specifications     String?
+  customFields       Json?
   supplier           String?
   purchaseDate       DateTime?         @db.Date
   hasWarranty        Boolean           @default(false)

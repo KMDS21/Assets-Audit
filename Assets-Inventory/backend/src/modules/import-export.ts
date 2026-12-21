@@ -10,6 +10,13 @@ import {
 import { authorizeCompany, type AccessContext } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
 import { auditActor, createAssetCore, type CreateAssetInput } from "../lib/asset-service.ts";
+import {
+  asCustomFieldRecord,
+  customFieldHasValue,
+  fieldLabelToken,
+  formatCustomFieldValue,
+  validateCustomFieldValues,
+} from "../lib/custom-fields.ts";
 import { assetInclude, serializeAsset, type AssetFull } from "../lib/serializers.ts";
 import { buildAssetWhere } from "../services/asset-query.service.ts";
 import { loadConfig } from "../config/env.ts";
@@ -18,7 +25,7 @@ import { ah, body, formatDateOnly, looksLikeUuid, parseDateOnly, query, uuidPara
 import { listCompanyLocations } from "../lib/locations.ts";
 import { generateAssetsPdf } from "../lib/pdf.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
-import { attachmentHeaders, buildCsv, buildXlsx, type Column } from "../lib/tabular.ts";
+import { attachmentHeaders, buildCsv, buildXlsx, csvEscape, type Column } from "../lib/tabular.ts";
 import { assertWarrantyDates, deriveWarrantyState, warrantyDaysLeft } from "../lib/warranty.ts";
 import { requireAuth, requireFeature, requirePermission, requirePlatform } from "../middleware/auth.ts";
 
@@ -26,6 +33,18 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 8 * 1024 * 1024, files: 1 },
 });
+
+type AssetTypeFieldRow = {
+  id: string;
+  typeId: string;
+  key: string;
+  label: string;
+  fieldType: string;
+  options: string[];
+  isRequired: boolean;
+  sortOrder: number;
+  archivedAt: Date | null;
+};
 
 const EXPORT_COLUMNS: Column[] = [
   { key: "assetNumber", header: "Asset number", width: 22 },
@@ -56,8 +75,50 @@ const EXPORT_COLUMNS: Column[] = [
   { key: "updatedAt", header: "Updated at", width: 22 },
 ];
 
-function exportRow(asset: AssetFull): Record<string, unknown> {
+/** Union of custom-field columns needed for the exported asset rows. */
+function collectExportCustomColumns(rows: AssetFull[]): {
+  columns: Column[];
+  fieldsById: Map<string, AssetTypeFieldRow>;
+} {
+  const byId = new Map<string, { field: AssetTypeFieldRow; typeCode: string }>();
+  for (const asset of rows) {
+    const values = asCustomFieldRecord(asset.customFields);
+    for (const field of asset.type.fields) {
+      if (field.archivedAt && !customFieldHasValue(values, field.id)) continue;
+      if (!byId.has(field.id)) {
+        byId.set(field.id, { field: field as AssetTypeFieldRow, typeCode: asset.type.code });
+      }
+    }
+  }
+  const entries = Array.from(byId.values()).sort((a, b) => {
+    const typeOrder = a.typeCode.localeCompare(b.typeCode);
+    if (typeOrder !== 0) return typeOrder;
+    const orderDiff = a.field.sortOrder - b.field.sortOrder;
+    if (orderDiff !== 0) return orderDiff;
+    return a.field.label.localeCompare(b.field.label);
+  });
+  const tokenCounts = new Map<string, number>();
+  for (const { field } of entries) {
+    const token = fieldLabelToken(field.label);
+    tokenCounts.set(token, (tokenCounts.get(token) ?? 0) + 1);
+  }
+  const fieldsById = new Map(entries.map(({ field }) => [field.id, field]));
+  const columns: Column[] = entries.map(({ field, typeCode }) => ({
+    key: `custom:${field.id}`,
+    header:
+      (tokenCounts.get(fieldLabelToken(field.label)) ?? 0) > 1 ? `${field.label} (${typeCode})` : field.label,
+    width: Math.max(16, Math.min(32, field.label.length + 4)),
+  }));
+  return { columns, fieldsById };
+}
+
+function exportRow(asset: AssetFull, fieldsById: Map<string, AssetTypeFieldRow>): Record<string, unknown> {
   const warnDays = asset.company.warrantyWarnDays;
+  const values = asCustomFieldRecord(asset.customFields);
+  const custom: Record<string, unknown> = {};
+  for (const [id, field] of fieldsById) {
+    custom[`custom:${id}`] = customFieldHasValue(values, id) ? formatCustomFieldValue(field, values[id]) : "";
+  }
   return {
     assetNumber: asset.assetNumber,
     name: asset.name,
@@ -85,6 +146,7 @@ function exportRow(asset: AssetFull): Record<string, unknown> {
     qrUrl: serializeAsset(asset).qrUrl,
     createdAt: asset.createdAt.toISOString(),
     updatedAt: asset.updatedAt.toISOString(),
+    ...custom,
   };
 }
 
@@ -122,7 +184,28 @@ export function importExportRouter(): Router {
     requireFeature("import_export"),
     requirePlatform,
     requirePermission("import"),
-    ah(async (_req, res) => {
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyRaw = typeof req.query.companyId === "string" ? req.query.companyId.trim() : "";
+      const companyId = looksLikeUuid(companyRaw) ? companyRaw : !actor.isPlatform ? actor.companyId : undefined;
+      let customHeaders: string[] = [];
+      if (companyId) {
+        const fields = await withScopedDb(actor, async (tx) => {
+          await authorizeCompany(tx, actor, companyId);
+          return tx.assetTypeField.findMany({
+            where: { archivedAt: null, type: { category: { companyId } } },
+            orderBy: [{ type: { code: "asc" } }, { sortOrder: "asc" }],
+            select: { label: true },
+          });
+        });
+        const seen = new Set<string>();
+        for (const field of fields) {
+          const token = fieldLabelToken(field.label);
+          if (seen.has(token)) continue;
+          seen.add(token);
+          customHeaders.push(field.label);
+        }
+      }
       const headers = [
         "assetNumber",
         "name",
@@ -145,8 +228,9 @@ export function importExportRouter(): Router {
         "condition",
         "status",
         "notes",
+        ...customHeaders,
       ];
-      const csv = "\uFEFF" + headers.join(",") + "\r\n";
+      const csv = "\uFEFF" + headers.map(csvEscape).join(",") + "\r\n";
       res.set(attachmentHeaders("asset-import-template.csv", "text/csv; charset=utf-8"));
       res.send(csv);
     }),
@@ -167,7 +251,7 @@ export function importExportRouter(): Router {
     asset: { id: string; warrantyWarnDays: number; maxAssets: number; code: string };
     existingKeys: Set<string>;
     categories: Map<string, { id: string; code: string }>;
-    types: Map<string, Array<{ id: string; code: string }>>;
+    types: Map<string, Array<{ id: string; code: string; fields: AssetTypeFieldRow[] }>>;
     locations: Map<string, { id: string; code: string; isActive: boolean }>;
     existingAssetCount: number;
   };
@@ -178,17 +262,22 @@ export function importExportRouter(): Router {
       tx.assetCategory.findMany({ where: { companyId }, select: { id: true, code: true } }),
       tx.assetType.findMany({
         where: { category: { companyId } },
-        select: { id: true, code: true, categoryId: true },
+        select: {
+          id: true,
+          code: true,
+          categoryId: true,
+          fields: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+        },
       }),
       listCompanyLocations(tx, companyId),
       tx.asset.findMany({ where: { companyId }, select: { assetNumberKey: true } }),
       tx.asset.count({ where: { companyId, deletedAt: null } }),
     ]);
     const catByCode = new Map(categories.map((c) => [c.code.toUpperCase(), c]));
-    const typeMap = new Map<string, Array<{ id: string; code: string }>>();
+    const typeMap = new Map<string, Array<{ id: string; code: string; fields: AssetTypeFieldRow[] }>>();
     for (const t of types) {
       const arr = typeMap.get(t.categoryId) ?? [];
-      arr.push({ id: t.id, code: t.code });
+      arr.push({ id: t.id, code: t.code, fields: t.fields as AssetTypeFieldRow[] });
       typeMap.set(t.categoryId, arr);
     }
     return {
@@ -345,7 +434,7 @@ export function importExportRouter(): Router {
       if (!category) {
         errors.push({ field: "categoryCode", message: `Category code "${data.categoryCode}" was not found.` });
       }
-      let type: { id: string; code: string } | undefined;
+      let type: { id: string; code: string; fields: AssetTypeFieldRow[] } | undefined;
       type = category
         ? ctx.types.get(category.id)?.find((t) => t.code.toUpperCase() === data.typeCode.toUpperCase())
         : undefined;
@@ -408,6 +497,36 @@ export function importExportRouter(): Router {
         if (!status) status = "IN_STORE";
       }
 
+      // Extra fields defined for the selected asset type only.
+      let customFields: Record<string, unknown> | undefined;
+      if (type) {
+        const rawCustom: Record<string, unknown> = {};
+        const activeLookup = new Map<string, AssetTypeFieldRow>();
+        const archivedLookup = new Map<string, AssetTypeFieldRow>();
+        for (const field of type.fields) {
+          const target = field.archivedAt ? archivedLookup : activeLookup;
+          target.set(fieldLabelToken(field.label), field);
+          target.set(field.key.toLowerCase(), field);
+        }
+        for (const [header, cell] of Object.entries(raw)) {
+          const value = String(cell ?? "").trim();
+          if (!value) continue;
+          const token = fieldLabelToken(header);
+          const field = activeLookup.get(token) ?? archivedLookup.get(token);
+          if (!field) continue;
+          if (field.archivedAt) {
+            errors.push({ field: field.label, message: `"${field.label}" is archived and cannot be imported.` });
+            continue;
+          }
+          rawCustom[field.id] = value;
+        }
+        const validation = validateCustomFieldValues(type.fields, rawCustom, { enforceRequired: true });
+        for (const issue of validation.errors) {
+          errors.push({ field: issue.label, message: `${issue.label} ${issue.message}` });
+        }
+        customFields = validation.values;
+      }
+
       const createInput: CreateAssetInput | null =
         errors.length === 0 && category && type && location
           ? {
@@ -425,6 +544,7 @@ export function importExportRouter(): Router {
               model: data.model,
               serialNumber: data.serialNumber,
               specifications: data.specifications,
+              customFields: customFields ?? {},
               supplier: data.supplier,
               purchaseDate: data.purchaseDate,
               hasWarranty,
@@ -632,11 +752,13 @@ export function importExportRouter(): Router {
       });
       return { rows, companyName: company.name };
     });
-    const data = rows.map(exportRow);
+    const { columns: customColumns, fieldsById } = collectExportCustomColumns(rows);
+    const columns = [...EXPORT_COLUMNS, ...customColumns];
+    const data = rows.map((asset) => exportRow(asset, fieldsById));
     const safeCode = "assets";
     if (format === "xlsx") {
       const buffer = await buildXlsx([
-        { name: "Assets", columns: EXPORT_COLUMNS, rows: data },
+        { name: "Assets", columns, rows: data },
       ]);
       res.set(
         attachmentHeaders(
@@ -650,11 +772,16 @@ export function importExportRouter(): Router {
         companyName,
         generatedAt: new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC",
         rows: data,
+        extraColumns: customColumns.map((column) => ({
+          key: column.key,
+          header: column.header,
+          width: 90,
+        })),
       });
       res.set(attachmentHeaders(`${safeCode}-export.pdf`, "application/pdf"));
       res.send(buffer);
     } else {
-      const csv = buildCsv(EXPORT_COLUMNS, data);
+      const csv = buildCsv(columns, data);
       res.set(attachmentHeaders(`${safeCode}-export.csv`, "text/csv; charset=utf-8"));
       res.send(csv);
     }

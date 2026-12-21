@@ -920,6 +920,188 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     assert.equal(unknown.status, 404);
   });
 
+  await t.test("asset type custom fields: definitions, validation, archive, import template and export", async () => {
+    const token = state.manager!.token;
+    const companyId = state.companyA!.id as string;
+
+    const createdType = await auth(request(app).post(`/api/v1/companies/${companyId}/asset-types`), token).send({
+      categoryId: state.typeA!.categoryId,
+      code: "CFT",
+      name: "Custom Field Test Laptop",
+      fields: [
+        { label: "Operating system", fieldType: "TEXT", isRequired: true },
+        { label: "RAM (GB)", fieldType: "NUMBER" },
+        { label: "Install date", fieldType: "DATE" },
+        { label: "Storage type", fieldType: "SELECT", options: ["SSD", "HDD"] },
+        { label: "Touchscreen", fieldType: "BOOLEAN" },
+      ],
+    });
+    assert.equal(createdType.status, 201, JSON.stringify(createdType.body));
+    const typeId = createdType.body.id as string;
+    const fields = createdType.body.fields as Json[];
+    assert.equal(fields.length, 5);
+    const osField = fields.find((f) => f.label === "Operating system")!;
+    const ramField = fields.find((f) => f.label === "RAM (GB)")!;
+    const dateField = fields.find((f) => f.label === "Install date")!;
+    const storageField = fields.find((f) => f.label === "Storage type")!;
+    const touchField = fields.find((f) => f.label === "Touchscreen")!;
+    assert.equal(osField.key, "operating_system");
+    assert.deepEqual(storageField.options, ["SSD", "HDD"]);
+
+    const reserved = await auth(request(app).post(`/api/v1/companies/${companyId}/asset-types`), token).send({
+      categoryId: state.typeA!.categoryId,
+      code: "CFR",
+      name: "Reserved Field Type",
+      fields: [{ label: "Serial number", fieldType: "TEXT" }],
+    });
+    assert.equal(reserved.status, 400);
+    expectErrorFormat(reserved.body, "FIELD_LABEL_RESERVED");
+
+    const missingRequired = await auth(request(app).post(`/api/v1/companies/${companyId}/assets`), token).send({
+      name: "CF Laptop Missing",
+      typeId,
+      locationId: state.locationA!.id,
+    });
+    assert.equal(missingRequired.status, 400);
+    expectErrorFormat(missingRequired.body, "VALIDATION_ERROR");
+
+    const badOption = await auth(request(app).post(`/api/v1/companies/${companyId}/assets`), token).send({
+      name: "CF Laptop Bad Option",
+      typeId,
+      locationId: state.locationA!.id,
+      customFields: { [osField.id]: "Windows 11", [storageField.id]: "NVMe" },
+    });
+    assert.equal(badOption.status, 400);
+    expectErrorFormat(badOption.body, "VALIDATION_ERROR");
+
+    const createdAsset = await auth(request(app).post(`/api/v1/companies/${companyId}/assets`), token).send({
+      name: "CF Laptop One",
+      typeId,
+      locationId: state.locationA!.id,
+      customFields: {
+        [osField.id]: "  Windows 11 ",
+        [ramField.id]: "16",
+        [dateField.id]: "2026-02-28",
+        [storageField.id]: "ssd",
+        [touchField.id]: "yes",
+      },
+    });
+    assert.equal(createdAsset.status, 201, JSON.stringify(createdAsset.body));
+    const assetId = createdAsset.body.id as string;
+    assert.equal(createdAsset.body.customFields[osField.id], "Windows 11");
+    assert.equal(createdAsset.body.customFields[ramField.id], 16);
+    assert.equal(createdAsset.body.customFields[storageField.id], "SSD");
+    assert.equal(createdAsset.body.customFields[touchField.id], true);
+
+    const unknownField = await auth(request(app).patch(`/api/v1/assets/${assetId}`), token).send({
+      customFields: { [osField.id]: "Windows 11", "not-a-field": "x" },
+    });
+    assert.equal(unknownField.status, 400);
+    expectErrorFormat(unknownField.body, "VALIDATION_ERROR");
+
+    const typeChangeBlocked = await auth(
+      request(app).patch(`/api/v1/companies/${companyId}/asset-types/${typeId}`),
+      token,
+    ).send({
+      fields: [
+        { id: osField.id, label: "Operating system", fieldType: "NUMBER", isRequired: true },
+        { id: ramField.id, label: "RAM (GB)", fieldType: "NUMBER" },
+        { id: dateField.id, label: "Install date", fieldType: "DATE" },
+        { id: storageField.id, label: "Storage type", fieldType: "SELECT", options: ["SSD", "HDD"] },
+        { id: touchField.id, label: "Touchscreen", fieldType: "BOOLEAN" },
+      ],
+    });
+    assert.equal(typeChangeBlocked.status, 409);
+    expectErrorFormat(typeChangeBlocked.body, "FIELD_TYPE_IN_USE");
+
+    const optionRemovalBlocked = await auth(
+      request(app).patch(`/api/v1/companies/${companyId}/asset-types/${typeId}`),
+      token,
+    ).send({
+      fields: [
+        { id: osField.id, label: "Operating system", fieldType: "TEXT", isRequired: true },
+        { id: ramField.id, label: "RAM (GB)", fieldType: "NUMBER" },
+        { id: dateField.id, label: "Install date", fieldType: "DATE" },
+        { id: storageField.id, label: "Storage type", fieldType: "SELECT", options: ["HDD"] },
+        { id: touchField.id, label: "Touchscreen", fieldType: "BOOLEAN" },
+      ],
+    });
+    assert.equal(optionRemovalBlocked.status, 409);
+    expectErrorFormat(optionRemovalBlocked.body, "FIELD_OPTION_IN_USE");
+
+    const template = await auth(
+      request(app).get(`/api/v1/assets/import/template.csv?companyId=${companyId}`),
+      token,
+    );
+    assert.equal(template.status, 200);
+    assert.match(String(template.text), /Operating system/);
+    assert.match(String(template.text), /Storage type/);
+
+    const preview = await auth(request(app).post(`/api/v1/assets/import/preview?companyId=${companyId}`), token)
+      .send(
+        [
+          "name,categoryCode,typeCode,locationCode,Operating system,RAM (GB),Storage type,Touchscreen",
+          `Imported CF,IT,CFT,${state.locationA!.code},Linux,8,HDD,no`,
+        ].join("\r\n"),
+      )
+      .set("Content-Type", "text/csv");
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    assert.equal(preview.body.rows[0].valid, true, JSON.stringify(preview.body.rows[0]));
+
+    // Archiving OS keeps stored values readable and preserves them on later edits.
+    const archived = await auth(
+      request(app).patch(`/api/v1/companies/${companyId}/asset-types/${typeId}`),
+      token,
+    ).send({
+      fields: [
+        { id: ramField.id, label: "RAM (GB)", fieldType: "NUMBER" },
+        { id: dateField.id, label: "Install date", fieldType: "DATE" },
+        { id: storageField.id, label: "Storage type", fieldType: "SELECT", options: ["SSD", "HDD"] },
+        { id: touchField.id, label: "Touchscreen", fieldType: "BOOLEAN" },
+      ],
+    });
+    assert.equal(archived.status, 200, JSON.stringify(archived.body));
+    const archivedOs = (archived.body.fields as Json[]).find((f) => f.id === osField.id);
+    assert.ok(archivedOs?.archivedAt);
+
+    const detail = await auth(request(app).get(`/api/v1/assets/${assetId}`), token);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.customFields[osField.id], "Windows 11");
+
+    const editArchived = await auth(request(app).patch(`/api/v1/assets/${assetId}`), token).send({
+      customFields: { [osField.id]: "Changed", [ramField.id]: "32" },
+    });
+    assert.equal(editArchived.status, 400);
+    expectErrorFormat(editArchived.body, "VALIDATION_ERROR");
+
+    const edited = await auth(request(app).patch(`/api/v1/assets/${assetId}`), token).send({
+      customFields: { [ramField.id]: "32", [dateField.id]: "", [storageField.id]: "HDD", [touchField.id]: false },
+    });
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    assert.equal(edited.body.customFields[ramField.id], 32);
+    assert.equal(edited.body.customFields[osField.id], "Windows 11");
+    assert.equal(edited.body.customFields[dateField.id], undefined);
+    assert.equal(edited.body.customFields[touchField.id], false);
+
+    const xlsx = await auth(
+      request(app).get(`/api/v1/assets/export.xlsx?companyId=${companyId}`),
+      state.auditorA!.token,
+    )
+      .buffer(true)
+      .parse(binaryParser);
+    assert.equal(xlsx.status, 200);
+    assert.ok(Buffer.isBuffer(xlsx.body) && xlsx.body.length > 500);
+
+    const pdf = await auth(
+      request(app).get(`/api/v1/assets/export.pdf?companyId=${companyId}`),
+      state.auditorA!.token,
+    )
+      .buffer(true)
+      .parse(binaryParser);
+    assert.equal(pdf.status, 200);
+    assert.ok(Buffer.isBuffer(pdf.body) && pdf.body.length > 500);
+  });
+
   await t.test("import preview/commit and register exports", async () => {
     const token = state.manager!.token;
     const template = await auth(request(app).get("/api/v1/assets/import/template.csv"), token);

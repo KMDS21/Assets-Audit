@@ -2981,3 +2981,58 @@ table.matrix tr.changed td.perm-cell {
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------- custom field builder ---------- */
+.field-builder {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.field-builder-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.field-builder-head b {
+  display: block;
+  color: var(--text);
+  font-size: 13px;
+}
+.field-builder-head small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11.8px;
+  line-height: 1.4;
+}
+.field-builder-row {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.field-builder-main {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 0.8fr);
+  gap: 0 12px;
+  align-items: start;
+}
+.field-builder-row .check-line {
+  min-height: 38px;
+  align-items: center;
+}
+.field-builder-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+@media (max-width: 720px) {
+  .field-builder-main {
+    grid-template-columns: 1fr;
+  }
+}

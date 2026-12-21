@@ -23,6 +23,17 @@ export type MovementType = (typeof MOVEMENT_TYPES)[number];
 export const WARRANTY_STATES = ["none", "unknown", "expired", "expiring_soon", "active"] as const;
 export type WarrantyState = (typeof WARRANTY_STATES)[number];
 
+export const ASSET_TYPE_FIELD_TYPES = ["TEXT", "NUMBER", "DATE", "SELECT", "BOOLEAN"] as const;
+export type AssetTypeFieldType = (typeof ASSET_TYPE_FIELD_TYPES)[number];
+
+export const ASSET_TYPE_FIELD_TYPE_LABELS: Record<AssetTypeFieldType, string> = {
+  TEXT: "Text",
+  NUMBER: "Number",
+  DATE: "Date",
+  SELECT: "Dropdown",
+  BOOLEAN: "Yes / No",
+};
+
 export const CONDITION_LABELS: Record<AssetCondition, string> = {
   NEW: "New",
   GOOD: "Good",
@@ -60,4 +71,7 @@ export function isAssetStatus(v: unknown): v is AssetStatus {
 }
 export function isMovementType(v: unknown): v is MovementType {
   return typeof v === "string" && (MOVEMENT_TYPES as readonly string[]).includes(v);
+}
+export function isAssetTypeFieldType(v: unknown): v is AssetTypeFieldType {
+  return typeof v === "string" && (ASSET_TYPE_FIELD_TYPES as readonly string[]).includes(v);
 }
