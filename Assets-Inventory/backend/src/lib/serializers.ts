@@ -62,7 +62,6 @@ export function serializeCompany(company: {
   maxUsers: number;
   maxAssets: number;
   maxLocations: number;
-  providerContact: string | null;
   createdAt: Date;
   updatedAt: Date;
 }) {
@@ -77,7 +76,6 @@ export function serializeCompany(company: {
     maxUsers: company.maxUsers,
     maxAssets: company.maxAssets,
     maxLocations: company.maxLocations,
-    providerContact: company.providerContact,
     createdAt: company.createdAt.toISOString(),
     updatedAt: company.updatedAt.toISOString(),
   };
@@ -85,6 +83,7 @@ export function serializeCompany(company: {
 
 export function serializeLocation(loc: {
   id: string;
+  companyId: string;
   code: string;
   name: string;
   address: string | null;
@@ -94,6 +93,7 @@ export function serializeLocation(loc: {
 }) {
   return {
     id: loc.id,
+    companyId: loc.companyId,
     code: loc.code,
     name: loc.name,
     address: loc.address,

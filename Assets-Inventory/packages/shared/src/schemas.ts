@@ -52,6 +52,13 @@ export const changePasswordSchema = z.object({
   newPassword: z.string().min(10, "New password must be at least 10 characters.").max(200),
 });
 
+export const locationSchema = z.object({
+  code: requiredCode("Location code", 20),
+  name: requiredText("Location name", 160),
+  address: optionalText(300),
+  isActive: z.boolean().optional(),
+});
+
 export const companyCreateSchema = z.object({
   name: requiredText("Company name", 160),
   code: requiredCode("Company code", 20),
@@ -61,13 +68,13 @@ export const companyCreateSchema = z.object({
   maxUsers: z.coerce.number().int().min(1).max(100000).optional(),
   maxAssets: z.coerce.number().int().min(1).max(1000000).optional(),
   maxLocations: z.coerce.number().int().min(1).max(1000).optional(),
-  providerContact: optionalText(300),
   managerId: z.preprocess(emptyToUndefined, uuidSchema.optional()),
+  // Optional locations created together with the company and owned by it.
+  locations: z.array(locationSchema).max(1000).optional(),
 });
 
 export const companyUpdateSchema = z.object({
   name: z.string().trim().min(1).max(160).optional(),
-  providerContact: z.preprocess(emptyToUndefined, z.string().trim().max(300).nullable().optional()),
   maxUsers: z.coerce.number().int().min(1).max(100000).optional(),
   maxAssets: z.coerce.number().int().min(1).max(1000000).optional(),
   maxLocations: z.coerce.number().int().min(1).max(1000).optional(),
@@ -101,29 +108,11 @@ export const managerCompaniesSchema = z.object({
     .max(500),
 });
 
-export const locationSchema = z.object({
-  code: requiredCode("Location code", 20),
-  name: requiredText("Location name", 160),
-  address: optionalText(300),
-  isActive: z.boolean().optional(),
-});
-
 export const locationCreateSchema = locationSchema.extend({
-  companyIds: z.array(uuidSchema).max(500).optional(),
+  companyId: uuidSchema,
 });
 
 export const locationUpdateSchema = locationSchema.partial();
-
-export const locationCompaniesSchema = z.object({
-  assignments: z
-    .array(
-      z.object({
-        companyId: uuidSchema,
-        isActive: z.boolean().optional().default(true),
-      }),
-    )
-    .max(500),
-});
 
 export const categorySchema = z.object({
   code: requiredCode("Category code", 20),

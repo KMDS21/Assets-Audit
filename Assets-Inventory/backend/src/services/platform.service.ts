@@ -42,13 +42,13 @@ export async function loadPlatformOverview(actor: AccessContext) {
       tx.user.count({ where: { userType: "COMPANY" } }),
       tx.holder.count(),
       tx.asset.count({ where: { deletedAt: null } }),
-      tx.companyLocation.count({ where: { company: { deletedAt: null }, location: { deletedAt: null } } }),
+      tx.location.count({ where: { company: { deletedAt: null }, deletedAt: null } }),
       tx.user.count({ where: { userType: "PROVIDER", role: { key: "PROVIDER_MANAGER" }, deletedAt: null } }),
       tx.user.groupBy({ by: ["companyId"], where: { companyId: { not: null } }, _count: { _all: true } }),
       tx.holder.groupBy({ by: ["companyId"], _count: { _all: true } }),
-      tx.companyLocation.groupBy({
+      tx.location.groupBy({
         by: ["companyId"],
-        where: { location: { deletedAt: null } },
+        where: { deletedAt: null },
         _count: { _all: true },
       }),
       tx.$queryRaw<CompanyAssetGroupRow[]>(
@@ -162,7 +162,6 @@ export async function loadPlatformCompanyReport(actor: AccessContext, companyId:
     return {
       company: {
         ...serializeCompany(company),
-        providerContact: company.providerContact,
         managers: managers.map((m) => ({ ...m.user, isPrimary: m.isPrimary, assignedAt: m.createdAt.toISOString() })),
       },
       summary,

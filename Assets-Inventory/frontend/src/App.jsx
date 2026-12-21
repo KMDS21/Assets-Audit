@@ -444,8 +444,7 @@ function QrLanding({ publicId }) {
               <p className="eyebrow">FOUND ASSET</p>
               <h2>{state.data.company?.name || "Company asset"}</h2>
               <p className="muted small">
-                This asset belongs to {state.data.company?.name || "the company shown"}.
-                {state.data.providerContact ? ` Please contact ${state.data.providerContact}.` : " Please contact the provider."}
+                This asset belongs to {state.data.company?.name || "the company shown"}. Please contact the provider.
               </p>
             </>
           ) : (

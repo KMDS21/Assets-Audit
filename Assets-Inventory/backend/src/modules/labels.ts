@@ -58,7 +58,6 @@ export function labelsRouter(): Router {
           out.push({
             assetNumber: asset.assetNumber,
             companyName: asset.company.name,
-            providerContact: asset.company.providerContact,
             qrUrl: qrUrlFor(asset.publicId),
           });
         }
@@ -83,7 +82,6 @@ export function labelsRouter(): Router {
         return {
           assetNumber: asset.assetNumber,
           companyName: asset.company.name,
-          providerContact: asset.company.providerContact,
           qrUrl: qrUrlFor(asset.publicId),
         };
       });
@@ -160,7 +158,7 @@ async function findPublicAsset(publicId: string) {
     tx.asset.findUnique({
       where: { publicId },
       include: {
-        company: { select: { id: true, name: true, providerContact: true, foundPageEnabled: true } },
+        company: { select: { id: true, name: true, foundPageEnabled: true } },
         location: { select: { id: true } },
       },
     }),
@@ -221,7 +219,6 @@ export function qrPublicRouter(): Router {
       res.json({
         status: "found",
         company: { name: asset.company.name },
-        providerContact: asset.company.providerContact,
         foundPage: true,
       });
     }),
@@ -239,7 +236,6 @@ export function qrPublicRouter(): Router {
       res.json({
         foundPage: true,
         company: { name: asset.company.name },
-        providerContact: asset.company.providerContact,
         message: "This asset belongs to the company shown above. Please contact the provider.",
       });
     }),

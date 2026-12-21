@@ -3,7 +3,6 @@ import { api } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, Modal, PageHead, Tabs, humanize } from "../ui.jsx";
 import { EmptyPanel, ErrorPanel, LoadingPanel, useApi } from "../backend-ui.jsx";
-import { LocationsCatalog } from "./Locations.jsx";
 
 function SimpleModal({ open, title, sub, onClose, onSubmit, submitLabel = "Save", children, busy, error }) {
   return (
@@ -25,62 +24,6 @@ function SimpleModal({ open, title, sub, onClose, onSubmit, submitLabel = "Save"
         <div className="error-text" role="alert">{error}</div>
       </form>
     </Modal>
-  );
-}
-
-function LocationsTab({ companyId, onChange }) {
-  const { session, activeCompany } = useApp();
-  const isSuperAdmin = session?.roleKey === "SUPER_ADMIN";
-  const list = useApi(
-    (signal) =>
-      isSuperAdmin
-        ? Promise.resolve({ items: [] })
-        : api(`/companies/${companyId}/locations`, { signal }),
-    [companyId, isSuperAdmin],
-  );
-
-  if (isSuperAdmin) {
-    return (
-      <>
-        <div className="panel-note">
-          Changes to the shared catalogue apply to every company using a location. Use <b>Companies</b> on a location to choose which companies it belongs to.
-        </div>
-        <LocationsCatalog defaultCompanyId={companyId} onChange={onChange} embedded />
-      </>
-    );
-  }
-
-  return (
-    <section className="panel">
-      <div className="panel-head">
-        <div>
-          <h3>Assigned locations</h3>
-          <p>
-            The shared location catalogue is managed by the super admin. These locations are assigned to {activeCompany?.name || "this company"}; each company uses them separately.
-          </p>
-        </div>
-      </div>
-      {list.loading && !list.data ? <LoadingPanel /> : list.error && !list.data ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
-        <div className="table-wrap">
-          <table className="data">
-            <thead><tr><th>Code</th><th>Name</th><th>Address</th><th>Status</th></tr></thead>
-            <tbody>
-              {(list.data?.items || []).map((l) => (
-                <tr key={l.id}>
-                  <td className="mono">{l.code}</td>
-                  <td><b>{l.name}</b></td>
-                  <td>{l.address || "—"}</td>
-                  <td><span className={`pill ${l.isActive ? "green" : "gray"}`}>{l.isActive ? "Active" : "Inactive"}</span></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!(list.data?.items || []).length ? (
-            <div className="empty small">No locations are assigned to this company yet. Ask the super admin to assign one.</div>
-          ) : null}
-        </div>
-      )}
-    </section>
   );
 }
 
@@ -446,7 +389,7 @@ function FeaturesTab({ companyId, onChange }) {
 export default function Setup() {
   const { activeCompany, can, refresh } = useApp();
   const companyId = activeCompany?.id || "";
-  const [tab, setTab] = useState("locations");
+  const [tab, setTab] = useState("catalogue");
 
   if (!companyId) return (<><PageHead title="Set-up" /><div className="panel"><EmptyPanel title="No company selected" /></div></>);
   if (!can("settings_manage", "locations_manage", "categories_manage", "roles_manage")) {
@@ -455,19 +398,17 @@ export default function Setup() {
 
   return (
     <>
-      <PageHead title="Set-up" sub={`${activeCompany.name} · locations, catalogue, numbering, roles and features`} />
+      <PageHead title="Set-up" sub={`${activeCompany.name} · catalogue, numbering, roles and features`} />
       <Tabs
         active={tab}
         onChange={setTab}
         tabs={[
-          { key: "locations", label: "Locations" },
           { key: "catalogue", label: "Catalogue" },
           { key: "settings", label: "Numbering & settings" },
           { key: "roles", label: "Roles" },
           { key: "features", label: "Features" },
         ]}
       />
-      {tab === "locations" ? <LocationsTab companyId={companyId} onChange={refresh} /> : null}
       {tab === "catalogue" ? <CatalogueTab companyId={companyId} onChange={refresh} /> : null}
       {tab === "settings" ? <SettingsTab companyId={companyId} onChange={refresh} /> : null}
       {tab === "roles" ? <RolesTab companyId={companyId} /> : null}

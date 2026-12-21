@@ -26,11 +26,10 @@ export async function generateQrPng(text: string, size = 480): Promise<Buffer> {
 export type LabelInput = {
   assetNumber: string;
   companyName: string;
-  providerContact: string | null;
   qrUrl: string;
 };
 
-/** 90 x 50 mm asset label: QR, asset number as text, company name and provider contact. */
+/** 90 x 50 mm asset label: QR, asset number as text and company name. */
 export async function generateLabelsPdf(labels: LabelInput[]): Promise<Buffer> {
   if (!labels.length) throw new Error("At least one label is required.");
   const doc = new PDFDocument({ size: [90 * MM, 50 * MM], margin: 0, autoFirstPage: true });
@@ -58,14 +57,6 @@ export async function generateLabelsPdf(labels: LabelInput[]): Promise<Buffer> {
       ellipsis: true,
       lineBreak: false,
     });
-    doc
-      .fontSize(7)
-      .fillColor("#4b5f78")
-      .text(label.providerContact || "Managed asset — contact the provider", textX, 24 * MM, {
-        width: textWidth,
-        height: 18 * MM,
-        ellipsis: true,
-      });
     doc
       .fontSize(6.5)
       .fillColor("#6b7f95")

@@ -7,13 +7,13 @@ import { CompanyStatusPill, ErrorPanel, LoadingPanel, Pager, RefreshIndicator, S
 const emptyForm = {
   code: "",
   name: "",
-  providerContact: "",
   assetNumberPattern: "{COMPANY}/{CAT}/{TYPE}{SEQ:3}",
   warrantyWarnDays: 90,
   maxUsers: 25,
   maxAssets: 500,
   maxLocations: 5,
   managerId: "",
+  locations: [],
 };
 
 function CompanyForm({ open, company, managers, onClose, onSaved }) {
@@ -30,24 +30,53 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
       setForm({
         code: company.code || "",
         name: company.name || "",
-        providerContact: company.providerContact || "",
         assetNumberPattern: company.assetNumberPattern || emptyForm.assetNumberPattern,
         warrantyWarnDays: company.warrantyWarnDays ?? 90,
         maxUsers: company.maxUsers ?? 25,
         maxAssets: company.maxAssets ?? 500,
         maxLocations: company.maxLocations ?? 5,
         managerId: "",
+        locations: [],
       });
     } else {
-      setForm(emptyForm);
+      setForm({ ...emptyForm, locations: [] });
     }
   }, [open, company]);
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
+  const addLocation = () =>
+    setForm((f) => ({ ...f, locations: [...f.locations, { code: "", name: "", address: "" }] }));
+  const updateLocation = (index, key, value) =>
+    setForm((f) => ({
+      ...f,
+      locations: f.locations.map((loc, i) => (i === index ? { ...loc, [key]: value } : loc)),
+    }));
+  const removeLocation = (index) =>
+    setForm((f) => ({ ...f, locations: f.locations.filter((_, i) => i !== index) }));
 
   const submit = async (e) => {
     e.preventDefault();
     setError("");
+    const normalizedLocations = editing
+      ? []
+      : form.locations
+          .map((loc) => ({
+            code: loc.code.trim().toUpperCase(),
+            name: loc.name.trim(),
+            address: loc.address.trim() || undefined,
+          }))
+          .filter((loc) => loc.code || loc.name || loc.address);
+    if (normalizedLocations.some((loc) => !loc.code || !loc.name)) {
+      setError("Each location needs both a code and a name.");
+      return;
+    }
+    const maxLocations = Number(form.maxLocations) || 0;
+    if (!editing && maxLocations > 0 && normalizedLocations.length > maxLocations) {
+      setError(
+        `This company's location limit is ${maxLocations}. Remove ${normalizedLocations.length - maxLocations} location(s) or raise the limit.`,
+      );
+      return;
+    }
     setBusy(true);
     try {
       if (editing) {
@@ -55,7 +84,6 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
           method: "PATCH",
           body: {
             name: form.name,
-            providerContact: form.providerContact || null,
             maxUsers: Number(form.maxUsers),
             maxAssets: Number(form.maxAssets),
             maxLocations: Number(form.maxLocations),
@@ -66,13 +94,13 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
         const body = {
           code: form.code.trim().toUpperCase(),
           name: form.name,
-          providerContact: form.providerContact || undefined,
           assetNumberPattern: form.assetNumberPattern,
           warrantyWarnDays: Number(form.warrantyWarnDays),
           maxUsers: Number(form.maxUsers),
           maxAssets: Number(form.maxAssets),
           maxLocations: Number(form.maxLocations),
           ...(form.managerId ? { managerId: form.managerId } : {}),
+          ...(normalizedLocations.length ? { locations: normalizedLocations } : {}),
         };
         const created = await api("/companies", { method: "POST", body });
         toast(`Company ${created.code} created`);
@@ -127,10 +155,6 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
             <label htmlFor="companyName">Company name *</label>
             <input id="companyName" value={form.name} onChange={set("name")} maxLength={160} required />
           </div>
-          <div className="field full">
-            <label htmlFor="providerContact">Provider contact</label>
-            <input id="providerContact" value={form.providerContact} onChange={set("providerContact")} maxLength={300} placeholder="Support line or email shown on found-asset pages" />
-          </div>
           {!editing ? (
             <>
               <div className="field full">
@@ -166,6 +190,78 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
               <div className="field">
                 <label htmlFor="maxLocations">Location limit</label>
                 <input id="maxLocations" type="number" min="1" value={form.maxLocations} onChange={set("maxLocations")} />
+              </div>
+              <div className="field full">
+                <div className="panel-head" style={{ padding: 0, marginBottom: 8 }}>
+                  <div>
+                    <label>Locations</label>
+                    <p className="muted small">
+                      Add the company's locations now, or create more later on the Locations page.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn subtle sm"
+                    onClick={addLocation}
+                    disabled={
+                      Number(form.maxLocations) > 0 &&
+                      form.locations.length >= Number(form.maxLocations)
+                    }
+                  >
+                    <Icon name="plus" size={15} /> Add location
+                  </button>
+                </div>
+                {form.locations.length ? (
+                  <div className="form-stack">
+                    {form.locations.map((loc, index) => (
+                      <div key={index} className="form-grid three">
+                        <div className="field">
+                          <label htmlFor={`locCode${index}`}>Code *</label>
+                          <input
+                            id={`locCode${index}`}
+                            value={loc.code}
+                            onChange={(e) => updateLocation(index, "code", e.target.value.toUpperCase())}
+                            maxLength={20}
+                            placeholder="HQ"
+                            required
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`locName${index}`}>Name *</label>
+                          <input
+                            id={`locName${index}`}
+                            value={loc.name}
+                            onChange={(e) => updateLocation(index, "name", e.target.value)}
+                            maxLength={160}
+                            placeholder="Head Office"
+                            required
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`locAddress${index}`}>Address</label>
+                          <div style={{ display: "flex", gap: 8 }}>
+                            <input
+                              id={`locAddress${index}`}
+                              value={loc.address}
+                              onChange={(e) => updateLocation(index, "address", e.target.value)}
+                              maxLength={300}
+                            />
+                            <button
+                              type="button"
+                              className="btn sm danger ghost"
+                              onClick={() => removeLocation(index)}
+                              aria-label={`Remove location ${index + 1}`}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="muted small">No locations added yet.</p>
+                )}
               </div>
             </>
           ) : (

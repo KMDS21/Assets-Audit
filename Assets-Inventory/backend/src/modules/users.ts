@@ -13,7 +13,7 @@ import { authorizeCompany, type AccessContext } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
 import { badRequest, conflict, forbidden, notFound } from "../lib/errors.ts";
 import { ah, body, uuidParam } from "../lib/http.ts";
-import { findAssignedLocation } from "../lib/locations.ts";
+import { findCompanyLocation } from "../lib/locations.ts";
 import { generateTempPassword, hashPassword } from "../lib/password.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { serializeUser } from "../lib/serializers.ts";
@@ -51,7 +51,7 @@ async function validateLocationIds(tx: Db, companyId: string, ids: string[] | un
   if (!ids || !ids.length) return [];
   const unique = [...new Set(ids)];
   for (const locationId of unique) {
-    const found = await findAssignedLocation(tx, companyId, locationId);
+    const found = await findCompanyLocation(tx, companyId, locationId);
     if (!found) {
       throw badRequest("One or more locations do not belong to this company.", "LOCATION_NOT_FOUND", {
         field: "locationIds",

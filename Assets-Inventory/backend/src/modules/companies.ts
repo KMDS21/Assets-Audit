@@ -34,7 +34,7 @@ import { accessibleCompanyIds, authorizeCompany } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
 import { badRequest, conflict, forbidden, notFound } from "../lib/errors.ts";
 import { ah, body, query, uuidParam } from "../lib/http.ts";
-import { countAssignedLocations } from "../lib/locations.ts";
+import { countCompanyLocations } from "../lib/locations.ts";
 import { previewNumbering, validatePatternOrThrow } from "../lib/numbering-service.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import {
@@ -100,7 +100,7 @@ async function companyCounts(tx: Db, companyId: string) {
   const [users, assets, locations, holders] = await Promise.all([
     tx.user.count({ where: { companyId } }),
     tx.asset.count({ where: { companyId, deletedAt: null } }),
-    countAssignedLocations(tx, companyId),
+    countCompanyLocations(tx, companyId),
     tx.holder.count({ where: { companyId } }),
   ]);
   return { users, assets, locations, holders };
@@ -167,7 +167,7 @@ export function companiesRouter(): Router {
                 select: {
                   users: true,
                   assets: { where: { deletedAt: null } },
-                  locationAssignments: { where: { location: { deletedAt: null } } },
+                  locations: { where: { deletedAt: null } },
                   holders: true,
                 },
               },
@@ -179,7 +179,7 @@ export function companiesRouter(): Router {
           counts: {
             users: c._count.users,
             assets: c._count.assets,
-            locations: c._count.locationAssignments,
+            locations: c._count.locations,
             holders: c._count.holders,
           },
         }));
@@ -205,6 +205,26 @@ export function companiesRouter(): Router {
       const code = input.code.trim().toUpperCase();
       const pattern = (input.assetNumberPattern || DEFAULT_ASSET_NUMBER_PATTERN).trim().toUpperCase();
       validatePatternOrThrow(pattern);
+      const maxLocations = input.maxLocations ?? 5;
+      const locationInputs = (input.locations ?? []).map((loc) => ({
+        code: loc.code.trim().toUpperCase(),
+        name: loc.name.trim(),
+        address: loc.address?.trim() || null,
+        isActive: loc.isActive ?? true,
+      }));
+      if (locationInputs.length > maxLocations) {
+        throw conflict(
+          `A company can have at most ${maxLocations} location${maxLocations === 1 ? "" : "s"}.`,
+          "LOCATION_LIMIT",
+        );
+      }
+      const seenLocationCodes = new Set<string>();
+      for (const loc of locationInputs) {
+        if (seenLocationCodes.has(loc.code)) {
+          throw conflict(`Duplicate location code ${loc.code}.`, "LOCATION_CODE_TAKEN");
+        }
+        seenLocationCodes.add(loc.code);
+      }
       const created = await withScopedDb(actor, async (tx) => {
         const clash = await tx.company.findFirst({ where: { code: { equals: code, mode: "insensitive" } } });
         if (clash) throw conflict("A company with that code already exists.", "COMPANY_CODE_TAKEN");
@@ -227,8 +247,7 @@ export function companiesRouter(): Router {
             foundPageEnabled: input.foundPageEnabled ?? false,
             maxUsers: input.maxUsers ?? 25,
             maxAssets: input.maxAssets ?? 500,
-            maxLocations: input.maxLocations ?? 5,
-            providerContact: input.providerContact ?? null,
+            maxLocations,
           },
         });
         await createCompanyRoles(tx, company.id);
@@ -242,6 +261,27 @@ export function companiesRouter(): Router {
             data: { userId: providerManagerId, companyId: company.id, isPrimary: !existingPrimary },
           });
         }
+        for (const locInput of locationInputs) {
+          const location = await tx.location.create({
+            data: {
+              companyId: company.id,
+              code: locInput.code,
+              name: locInput.name,
+              address: locInput.address,
+              isActive: locInput.isActive,
+            },
+          });
+          await writeAudit(tx, {
+            companyId: company.id,
+            actor: auditActor(actor),
+            action: "location_created",
+            entityType: "location",
+            entityId: location.id,
+            entityLabel: location.code,
+            summary: `Created location ${location.name}`,
+            details: { code: location.code, companyId: company.id },
+          });
+        }
         await writeAudit(tx, {
           companyId: company.id,
           actor: auditActor(actor),
@@ -250,7 +290,7 @@ export function companiesRouter(): Router {
           entityId: company.id,
           entityLabel: company.code,
           summary: `Created company ${company.name}`,
-          details: { code: company.code, pattern },
+          details: { code: company.code, pattern, locationCodes: locationInputs.map((l) => l.code) },
         });
         const counts = await companyCounts(tx, company.id);
         return companyPayload(company, counts);
@@ -306,7 +346,6 @@ export function companiesRouter(): Router {
           where: { id: company.id },
           data: {
             ...(input.name !== undefined ? { name: input.name } : {}),
-            ...(input.providerContact !== undefined ? { providerContact: input.providerContact ?? null } : {}),
             ...(input.maxUsers !== undefined ? { maxUsers: input.maxUsers } : {}),
             ...(input.maxAssets !== undefined ? { maxAssets: input.maxAssets } : {}),
             ...(input.maxLocations !== undefined ? { maxLocations: input.maxLocations } : {}),
@@ -703,7 +742,6 @@ export function companiesRouter(): Router {
           assetNumberPattern: company.assetNumberPattern,
           warrantyWarnDays: company.warrantyWarnDays,
           foundPageEnabled: company.foundPageEnabled,
-          providerContact: company.providerContact,
           maxUsers: company.maxUsers,
           maxAssets: company.maxAssets,
           maxLocations: company.maxLocations,
@@ -752,7 +790,6 @@ export function companiesRouter(): Router {
           assetNumberPattern: updated.assetNumberPattern,
           warrantyWarnDays: updated.warrantyWarnDays,
           foundPageEnabled: updated.foundPageEnabled,
-          providerContact: updated.providerContact,
           maxUsers: updated.maxUsers,
           maxAssets: updated.maxAssets,
           maxLocations: updated.maxLocations,

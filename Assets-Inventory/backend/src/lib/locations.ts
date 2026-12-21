@@ -1,59 +1,43 @@
-/* Company location helpers for the shared location catalogue. */
+/* Company-owned location helpers. Each company has its own location rows. */
 import type { Location } from "@prisma/client";
 import type { Db } from "./prisma.ts";
 
-/** Return the shared locations assigned to a company with effective active state. */
-export async function listAssignedLocations(
+/** Return the locations owned by a company. */
+export async function listCompanyLocations(
   tx: Db,
   companyId: string,
   opts: { activeOnly?: boolean } = {},
 ): Promise<Location[]> {
-  const rows = await tx.companyLocation.findMany({
+  const rows = await tx.location.findMany({
     where: {
       companyId,
+      deletedAt: null,
       ...(opts.activeOnly ? { isActive: true } : {}),
-      location: {
-        deletedAt: null,
-        ...(opts.activeOnly ? { isActive: true } : {}),
-      },
     },
-    include: { location: true },
   });
-  return rows
-    .map((row) => ({ ...row.location, isActive: row.location.isActive && row.isActive }))
-    .sort((a, b) => a.code.localeCompare(b.code));
+  return rows.sort((a, b) => a.code.localeCompare(b.code));
 }
 
-/** Find one location assigned to a company; effective isActive is catalog AND assignment. */
-export async function findAssignedLocation(
+/** Find one location owned by a company. */
+export async function findCompanyLocation(
   tx: Db,
   companyId: string,
   locationId: string,
   opts: { activeOnly?: boolean } = {},
 ): Promise<Location | null> {
-  const row = await tx.companyLocation.findFirst({
+  return tx.location.findFirst({
     where: {
+      id: locationId,
       companyId,
-      locationId,
+      deletedAt: null,
       ...(opts.activeOnly ? { isActive: true } : {}),
-      location: {
-        deletedAt: null,
-        ...(opts.activeOnly ? { isActive: true } : {}),
-      },
     },
-    include: { location: true },
-  });
-  if (!row) return null;
-  return { ...row.location, isActive: row.location.isActive && row.isActive };
-}
-
-/** Count non-deleted locations currently assigned to a company (for maxLocations). */
-export async function countAssignedLocations(tx: Db, companyId: string): Promise<number> {
-  return tx.companyLocation.count({
-    where: { companyId, location: { deletedAt: null } },
   });
 }
 
-export function assignedLocationIdsWhere(companyId: string) {
-  return { companyId, location: { deletedAt: null } };
+/** Count non-deleted locations owned by a company (for maxLocations). */
+export async function countCompanyLocations(tx: Db, companyId: string): Promise<number> {
+  return tx.location.count({
+    where: { companyId, deletedAt: null },
+  });
 }

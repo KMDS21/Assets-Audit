@@ -15,7 +15,7 @@ import { buildAssetWhere } from "../services/asset-query.service.ts";
 import { loadConfig } from "../config/env.ts";
 import { badRequest, conflict, notFound } from "../lib/errors.ts";
 import { ah, body, formatDateOnly, looksLikeUuid, parseDateOnly, query, uuidParam } from "../lib/http.ts";
-import { listAssignedLocations } from "../lib/locations.ts";
+import { listCompanyLocations } from "../lib/locations.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { attachmentHeaders, buildCsv, buildXlsx, type Column } from "../lib/tabular.ts";
 import { assertWarrantyDates, deriveWarrantyState, warrantyDaysLeft } from "../lib/warranty.ts";
@@ -179,7 +179,7 @@ export function importExportRouter(): Router {
         where: { category: { companyId } },
         select: { id: true, code: true, categoryId: true },
       }),
-      listAssignedLocations(tx, companyId),
+      listCompanyLocations(tx, companyId),
       tx.asset.findMany({ where: { companyId }, select: { assetNumberKey: true } }),
       tx.asset.count({ where: { companyId, deletedAt: null } }),
     ]);

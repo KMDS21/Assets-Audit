@@ -7,7 +7,7 @@ import { ASSET_CONDITIONS, ASSET_STATUSES } from "@assetflow/shared";
 import { authorizeCompany, type AccessContext } from "../lib/access.ts";
 import { badRequest } from "../lib/errors.ts";
 import { addDays, formatDateOnly, looksLikeUuid, todayUTC } from "../lib/http.ts";
-import { countAssignedLocations, listAssignedLocations } from "../lib/locations.ts";
+import { countCompanyLocations, listCompanyLocations } from "../lib/locations.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { movementInclude, serializeMovement } from "../lib/serializers.ts";
 import { deriveWarrantyState, warrantyDaysLeft } from "../lib/warranty.ts";
@@ -188,12 +188,12 @@ export async function computeCompanySummary(
     locationRows,
     categoryRows,
   ] = await Promise.all([
-    listAssignedLocations(tx, company.id),
+    listCompanyLocations(tx, company.id),
     tx.assetCategory.findMany({ where: { companyId: company.id }, orderBy: { code: "asc" } }),
     tx.holder.count({ where: { companyId: company.id } }),
     tx.user.count({ where: { companyId: company.id } }),
     tx.asset.count({ where: { companyId: company.id, deletedAt: null } }),
-    countAssignedLocations(tx, company.id),
+    countCompanyLocations(tx, company.id),
     canSeeAssets
       ? tx.$queryRaw<GroupRow[]>(
           Prisma.sql`SELECT a.status::text AS key, COUNT(*)::int AS count FROM "assets" a WHERE ${baseWhere} GROUP BY a.status`,

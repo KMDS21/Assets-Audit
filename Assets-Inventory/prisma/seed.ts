@@ -144,7 +144,7 @@ async function ensureCompanyFeatures(tx: Db, companyId: string) {
 
 async function ensureDemoCompany(
   tx: Db,
-  args: { code: string; name: string; providerContact: string; managerId?: string | null },
+  args: { code: string; name: string; managerId?: string | null },
 ) {
   let company = await tx.company.findFirst({ where: { code: { equals: args.code, mode: "insensitive" } } });
   if (!company) {
@@ -152,7 +152,6 @@ async function ensureDemoCompany(
       data: {
         code: args.code,
         name: args.name,
-        providerContact: args.providerContact,
       },
     });
     await ensureCompanyRoles(tx, company.id);
@@ -171,25 +170,20 @@ async function ensureDemoCompany(
     });
     await tx.assetType.create({ data: { categoryId: furniture.id, code: "DSK", name: "Desk" } });
   }
-  // Demo locations live in the shared catalogue and are assigned to each demo company.
+  // Each company owns its own location rows so codes/names can repeat across companies.
   const locationDefs = [
     { code: "HQ", name: "Head Office", address: "Main Street" },
     { code: "BR1", name: "Branch Office", address: null },
   ];
   for (const def of locationDefs) {
-    let location = await tx.location.findFirst({
-      where: { code: { equals: def.code, mode: "insensitive" }, deletedAt: null },
+    const existing = await tx.location.findFirst({
+      where: { companyId: company.id, code: { equals: def.code, mode: "insensitive" }, deletedAt: null },
     });
-    if (!location) {
-      location = await tx.location.create({
-        data: { code: def.code, name: def.name, address: def.address },
+    if (!existing) {
+      await tx.location.create({
+        data: { companyId: company.id, code: def.code, name: def.name, address: def.address },
       });
     }
-    await tx.companyLocation.upsert({
-      where: { companyId_locationId: { companyId: company.id, locationId: location.id } },
-      create: { companyId: company.id, locationId: location.id },
-      update: {},
-    });
   }
   if (args.managerId) {
     await tx.managerAssignment.upsert({
@@ -229,13 +223,11 @@ async function seedDemo(tx: Db, providerRoleId: string) {
   const gtb = await ensureDemoCompany(tx, {
     code: "GTB",
     name: "GTB Holdings",
-    providerContact: "AssetFlow support · assets@assetflow.test",
     managerId: manager.id,
   });
   const beta = await ensureDemoCompany(tx, {
     code: "BETA",
     name: "Beta Foods",
-    providerContact: "AssetFlow support · assets@assetflow.test",
     managerId: manager.id,
   });
   // Make the first assignment primary for the demo manager.

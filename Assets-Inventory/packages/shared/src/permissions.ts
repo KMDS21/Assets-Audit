@@ -27,7 +27,7 @@ export const PERMISSION_DEFS = [
   { key: "providers_manage", label: "Manage provider managers", groupName: "Provider", description: "Create provider managers and assign their companies." },
   { key: "companies_create", label: "Create companies", groupName: "Companies", description: "Provision new client companies." },
   { key: "companies_manage", label: "Manage companies", groupName: "Companies", description: "View and edit assigned client companies." },
-  { key: "locations_manage", label: "Manage locations", groupName: "Set-up", description: "Manage the shared location catalogue and which companies use each location." },
+  { key: "locations_manage", label: "Manage locations", groupName: "Set-up", description: "Create and manage locations for assigned companies." },
   { key: "categories_manage", label: "Manage categories & asset types", groupName: "Set-up", description: "Create and edit categories and asset types." },
   { key: "settings_manage", label: "Manage company settings", groupName: "Set-up", description: "Change number pattern, warranty window and found-asset page." },
   { key: "roles_manage", label: "Manage roles & permissions", groupName: "Accounts", description: "Edit company role permission templates." },
