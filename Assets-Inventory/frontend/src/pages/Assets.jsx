@@ -868,8 +868,15 @@ function AssetDetailModal({ id, refs, onRefsChanged, onClose, onChanged }) {
                           <tr key={m.id}>
                             <td><MovementPill value={m.type} label={m.typeLabel} /></td>
                             <td>
-                              <div className="small">{m.fromLocation?.name || "—"} → {m.toLocation?.name || "—"}</div>
-                              {m.toHolder?.name || m.fromHolder?.name ? <div className="muted tiny">{m.fromHolder?.name || "—"} → {m.toHolder?.name || "—"}</div> : null}
+                              <div className="small">{m.fromLocation?.name || m.toLocation?.name || "—"}</div>
+                              {m.fromLocation && m.toLocation && m.fromLocation.name !== m.toLocation.name ? (
+                                <div className="muted tiny">{m.toLocation.name}</div>
+                              ) : null}
+                              {m.toHolder?.name || m.fromHolder?.name ? (
+                                <div className="muted tiny">
+                                  {[m.fromHolder?.name, m.toHolder?.name].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(" / ")}
+                                </div>
+                              ) : null}
                               {m.reason ? <div className="muted tiny">{m.reason}</div> : null}
                             </td>
                             <td>{fmtDateTime(m.occurredAt)}</td>

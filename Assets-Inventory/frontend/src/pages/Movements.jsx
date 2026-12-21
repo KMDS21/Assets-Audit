@@ -104,18 +104,39 @@ export default function Movements() {
       />
 
       <section className="panel filter-panel">
-        <div className="filter-bar">
-          <label className={`search-input grow ${filters.q ? "has-clear" : ""}`}>
-            <span><Icon name="search" size={15} /></span>
-            <input value={filters.q} onChange={set("q")} placeholder="Search asset, holder or reason" aria-label="Search movements" />
-            <SearchClear value={filters.q} onClear={() => { setFilters((f) => ({ ...f, q: "" })); setPage(1); }} />
-          </label>
-          <select className="select" value={filters.type} onChange={set("type")} aria-label="Movement type">
-            <option value="">All types</option>
-            {MOVEMENT_TYPES.map((t) => <option key={t} value={t}>{humanize(t)}</option>)}
-          </select>
-          <input type="date" className="input" value={filters.from} onChange={set("from")} aria-label="From date" />
-          <input type="date" className="input" value={filters.to} onChange={set("to")} aria-label="To date" />
+        <div className="filter-bar filter-bar-labeled">
+          <div className="filter-field filter-field-search">
+            <span className="filter-label">Search</span>
+            <label className={`search-input ${filters.q ? "has-clear" : ""}`}>
+              <span><Icon name="search" size={15} /></span>
+              <input value={filters.q} onChange={set("q")} placeholder="Search asset, holder or reason" aria-label="Search movements" />
+              <SearchClear value={filters.q} onClear={() => { setFilters((f) => ({ ...f, q: "" })); setPage(1); }} />
+            </label>
+          </div>
+          <div className="filter-field">
+            <span className="filter-label">Movement type</span>
+            <select className="select" value={filters.type} onChange={set("type")} aria-label="Movement type">
+              <option value="">All types</option>
+              {MOVEMENT_TYPES.map((t) => <option key={t} value={t}>{humanize(t)}</option>)}
+            </select>
+          </div>
+          <div className="filter-field">
+            <span className="filter-label">Start date</span>
+            <input type="date" className="input" value={filters.from} max={filters.to || undefined} onChange={set("from")} aria-label="Start date" />
+          </div>
+          <div className="filter-field">
+            <span className="filter-label">End date</span>
+            <input type="date" className="input" value={filters.to} min={filters.from || undefined} onChange={set("to")} aria-label="End date" />
+          </div>
+          {filters.q || filters.type || filters.from || filters.to ? (
+            <button
+              type="button"
+              className="btn sm subtle filter-clear"
+              onClick={() => { setFilters({ q: "", type: "", from: "", to: "" }); setPage(1); }}
+            >
+              Clear filters
+            </button>
+          ) : null}
         </div>
       </section>
 
@@ -151,8 +172,18 @@ export default function Movements() {
                         <div className="muted tiny">{m.asset?.name || ""}</div>
                       </td>
                       <td><MovementPill value={m.type} label={m.typeLabel} /></td>
-                      <td>{m.fromLocation?.name || "—"} <span className="muted">→</span> {m.toLocation?.name || "—"}</td>
-                      <td>{m.fromHolder?.name || "—"} <span className="muted">→</span> {m.toHolder?.name || "—"}</td>
+                      <td>
+                        <div className="small">{m.fromLocation?.name || m.toLocation?.name || "—"}</div>
+                        {m.fromLocation && m.toLocation && m.fromLocation.name !== m.toLocation.name ? (
+                          <div className="muted tiny">{m.toLocation.name}</div>
+                        ) : null}
+                      </td>
+                      <td>
+                        <div className="small">{m.fromHolder?.name || m.toHolder?.name || "—"}</div>
+                        {m.fromHolder && m.toHolder && m.fromHolder.name !== m.toHolder.name ? (
+                          <div className="muted tiny">{m.toHolder.name}</div>
+                        ) : null}
+                      </td>
                       <td>{m.reason || <span className="muted">—</span>}</td>
                       <td>{m.performedBy?.name || "—"}</td>
                     </tr>
