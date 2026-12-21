@@ -295,6 +295,7 @@ export const assetListQuerySchema = paginationSchema.extend({
   typeId: z.preprocess(emptyToUndefined, uuidSchema.optional()),
   holderId: z.preprocess(emptyToUndefined, uuidSchema.optional()),
   status: z.preprocess(emptyToUndefined, z.enum(ASSET_STATUSES).optional()),
+  assignment: z.preprocess(emptyToUndefined, z.enum(["assigned", "unassigned"]).optional()),
   condition: z.preprocess(emptyToUndefined, z.enum(ASSET_CONDITIONS).optional()),
   warranty: z.preprocess(emptyToUndefined, z.enum(["none", "unknown", "expired", "expiring_soon", "active"]).optional()),
   includeDeleted: z.preprocess(

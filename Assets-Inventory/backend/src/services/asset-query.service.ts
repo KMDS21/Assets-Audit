@@ -14,6 +14,7 @@ export type AssetFilterInput = {
   typeId?: string;
   holderId?: string;
   status?: AssetStatus;
+  assignment?: "assigned" | "unassigned";
   condition?: AssetCondition;
   warranty?: WarrantyState;
   includeDeleted?: boolean;
@@ -46,6 +47,8 @@ export function buildAssetWhere(
   if (filters.typeId) and.push({ typeId: filters.typeId });
   if (filters.holderId) and.push({ holderId: filters.holderId });
   if (filters.status) and.push({ status: filters.status });
+  if (filters.assignment === "assigned") and.push({ holderId: { not: null } });
+  else if (filters.assignment === "unassigned") and.push({ holderId: null });
   if (filters.condition) and.push({ condition: filters.condition });
 
   if (filters.q) {

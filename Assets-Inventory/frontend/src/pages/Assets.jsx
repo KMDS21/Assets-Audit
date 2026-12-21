@@ -20,7 +20,6 @@ import {
 } from "../backend-ui.jsx";
 
 const CONDITIONS = ["NEW", "GOOD", "FAIR", "POOR", "DAMAGED"];
-const STATUSES = ["IN_USE", "IN_STORE", "DISPOSED", "LOST"];
 const EMPTY_REFS = { locations: [], categories: [], types: [], holders: [] };
 
 function AssetFormModal({ open, asset, refs, onClose, onSaved, onRefsChanged }) {
@@ -855,8 +854,7 @@ export default function Assets() {
   const importExportEnabled = hasFeature("import_export");
   const companyId = activeCompany?.id || "";
   const [q, setQ] = useState(params.q || "");
-  const [status, setStatus] = useState("");
-  const [condition, setCondition] = useState("");
+  const [assignment, setAssignment] = useState("");
   const [warranty, setWarranty] = useState("");
   const [locationId, setLocationId] = useState("");
   const [page, setPage] = useState(1);
@@ -873,13 +871,13 @@ export default function Assets() {
     if (params.asset) setDetailId(params.asset);
   }, [params.q, params.asset]);
 
-  const filters = { q: debouncedQ, status, condition, warranty, locationId };
+  const filters = { q: debouncedQ, assignment, warranty, locationId };
   const list = useApi(
     (signal) =>
       companyId
         ? api(`/companies/${companyId}/assets${qs({ ...filters, page, pageSize: 20 })}`, { signal })
         : Promise.resolve({ items: [], total: 0, page: 1, totalPages: 1 }),
-    [companyId, debouncedQ, status, condition, warranty, locationId, page],
+    [companyId, debouncedQ, assignment, warranty, locationId, page],
   );
 
   // Reference data is loaded once per company and only refreshed after mutations
@@ -921,8 +919,7 @@ export default function Assets() {
   const exportQs = qs({
     ...(isPlatform ? { companyId } : {}),
     q,
-    status,
-    condition,
+    assignment,
     warranty,
     locationId,
   });
@@ -963,13 +960,10 @@ export default function Assets() {
             <input value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Search asset number, name, serial or holder" aria-label="Search assets" />
             <SearchClear value={q} onClear={() => { setQ(""); setPage(1); }} />
           </label>
-          <select className="select" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} aria-label="Status">
-            <option value="">All statuses</option>
-            {STATUSES.map((s) => <option key={s} value={s}>{humanize(s)}</option>)}
-          </select>
-          <select className="select" value={condition} onChange={(e) => { setCondition(e.target.value); setPage(1); }} aria-label="Condition">
-            <option value="">All conditions</option>
-            {CONDITIONS.map((c) => <option key={c} value={c}>{humanize(c)}</option>)}
+          <select className="select" value={assignment} onChange={(e) => { setAssignment(e.target.value); setPage(1); }} aria-label="Assignment">
+            <option value="">All assignments</option>
+            <option value="assigned">Assigned</option>
+            <option value="unassigned">Unassigned</option>
           </select>
           <select className="select" value={warranty} onChange={(e) => { setWarranty(e.target.value); setPage(1); }} aria-label="Warranty">
             <option value="">All warranty states</option>
@@ -1043,7 +1037,7 @@ export default function Assets() {
                   ))}
                 </tbody>
               </table>
-              {!items.length ? <div className="empty"><div className="empty-title">No assets found</div><p>{q || status || condition || warranty || locationId ? "Try clearing the filters." : isPlatform ? "Register the first asset for this company." : "This company has no assets yet."}</p></div> : null}
+              {!items.length ? <div className="empty"><div className="empty-title">No assets found</div><p>{q || assignment || warranty || locationId ? "Try clearing the filters." : isPlatform ? "Register the first asset for this company." : "This company has no assets yet."}</p></div> : null}
             </div>
             {total > 20 ? <Pager page={page} pages={pages} total={total} noun="asset" onPage={setPage} /> : null}
           </>
