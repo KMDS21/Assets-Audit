@@ -190,15 +190,19 @@ export function ConditionPill({ value }) {
 
 export function Modal({ open, onClose, title, sub, wide, narrow, foot, children, labelledBy }) {
   const ref = useRef(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     if (!open) return undefined;
     document.body.classList.add("modal-open");
     const onKey = (e) => {
-      if (e.key === "Escape") onClose?.();
+      if (e.key === "Escape") onCloseRef.current?.();
     };
     document.addEventListener("keydown", onKey);
     const t = setTimeout(() => {
-      const el = ref.current?.querySelector("input:not([type=hidden]):not([readonly]), select, textarea, button");
+      const el = ref.current?.querySelector(
+        ".modal-body input:not([type=hidden]):not([readonly]), .modal-body select, .modal-body textarea, .modal-body button",
+      );
       if (el) el.focus();
     }, 30);
     return () => {
@@ -206,7 +210,7 @@ export function Modal({ open, onClose, title, sub, wide, narrow, foot, children,
       document.removeEventListener("keydown", onKey);
       clearTimeout(t);
     };
-  }, [open, onClose]);
+  }, [open]);
   if (!open) return null;
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>

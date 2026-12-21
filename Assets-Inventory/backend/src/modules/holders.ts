@@ -9,6 +9,8 @@ import { conflict, notFound } from "../lib/errors.ts";
 import { ah, body, query, toBool, uuidParam } from "../lib/http.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { serializeHolder } from "../lib/serializers.ts";
+import { attachmentHeaders } from "../lib/tabular.ts";
+import { generateHoldersPdf } from "../lib/pdf.ts";
 import { multiTokenWhere } from "../services/search.service.ts";
 import { requireAuth, requireFeature, requirePermission, requirePlatform } from "../middleware/auth.ts";
 
@@ -112,6 +114,48 @@ export function holdersRouter(): Router {
         return rows.map(serializeHolder);
       });
       res.json({ items });
+    }),
+  );
+
+  router.get(
+    "/companies/:companyId/holders/export.pdf",
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const q = query(holderListQuery, req);
+      const includeInactive = toBool(q.includeInactive) === true;
+      const result = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const search = multiTokenWhere<Prisma.HolderWhereInput>(q.search, (token) => [
+          { name: { contains: token, mode: "insensitive" } },
+          { employeeNo: { contains: token, mode: "insensitive" } },
+          { department: { contains: token, mode: "insensitive" } },
+        ]);
+        const where: Prisma.HolderWhereInput = {
+          companyId,
+          ...(includeInactive ? {} : { isActive: true }),
+          ...(search ? search : {}),
+        };
+        const rows = await tx.holder.findMany({
+          where,
+          orderBy: [{ isActive: "desc" }, { name: "asc" }, { id: "asc" }],
+          take: 200,
+        });
+        return { companyName: company.name, rows };
+      });
+      const generatedAt = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
+      const buffer = await generateHoldersPdf({
+        companyName: result.companyName,
+        generatedAt,
+        rows: result.rows.map((h) => ({
+          name: h.name,
+          employeeNo: h.employeeNo || "",
+          department: h.department || "",
+          status: h.isActive ? "Active" : "Inactive",
+        })),
+      });
+      res.set(attachmentHeaders("holders-export.pdf", "application/pdf"));
+      res.send(buffer);
     }),
   );
 

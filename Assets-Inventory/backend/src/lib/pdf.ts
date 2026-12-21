@@ -111,6 +111,96 @@ export async function generateMovementPassPdf(pass: PassInput): Promise<Buffer> 
   return toBuffer(doc);
 }
 
+export type HoldersPdfColumn = { key: string; header: string; width: number };
+
+/** Portrait holder directory table for the current filter set. */
+export async function generateHoldersPdf(args: {
+  companyName: string;
+  generatedAt: string;
+  rows: Array<Record<string, unknown>>;
+}): Promise<Buffer> {
+  const columns: HoldersPdfColumn[] = [
+    { key: "name", header: "Name", width: 180 },
+    { key: "employeeNo", header: "Employee no", width: 100 },
+    { key: "department", header: "Department", width: 160 },
+    { key: "status", header: "Status", width: 70 },
+  ];
+  const doc = new PDFDocument({ size: "A4", layout: "portrait", margin: 28, bufferPages: true });
+  const left = 28;
+  const tableWidth = columns.reduce((sum, col) => sum + col.width, 0);
+  const rowHeight = 17;
+  const top = 28;
+
+  const drawHeader = (y: number) => {
+    doc.save();
+    doc.rect(left, y, tableWidth, rowHeight).fill("#0b1f3a");
+    let x = left;
+    doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#ffffff");
+    for (const col of columns) {
+      doc.text(col.header, x + 4, y + 5, { width: col.width - 8, lineBreak: false, ellipsis: true });
+      x += col.width;
+    }
+    doc.restore();
+    return y + rowHeight;
+  };
+
+  doc.font("Helvetica-Bold").fontSize(16).fillColor("#0b1f3a").text("Holder directory", left, top);
+  doc
+    .font("Helvetica")
+    .fontSize(8.5)
+    .fillColor("#4b5f78")
+    .text(
+      `${args.companyName} | Generated ${args.generatedAt} | ${args.rows.length} holder${args.rows.length === 1 ? "" : "s"}`,
+      left,
+      top + 22,
+      { width: tableWidth, lineBreak: false, ellipsis: true },
+    );
+
+  let y = drawHeader(top + 44);
+  if (!args.rows.length) {
+    doc.font("Helvetica").fontSize(9).fillColor("#4b5f78").text("No holders match the current filters.", left + 4, y + 10);
+  }
+  const bottomLimit = doc.page.height - 44;
+  args.rows.forEach((row, index) => {
+    if (y + rowHeight > bottomLimit) {
+      doc.addPage();
+      y = drawHeader(top);
+    }
+    if (index % 2 === 1) {
+      doc.save();
+      doc.rect(left, y, tableWidth, rowHeight).fill("#f2f5f9");
+      doc.restore();
+    }
+    let x = left;
+    doc.font("Helvetica").fontSize(7.5).fillColor("#0b1f3a");
+    for (const col of columns) {
+      const value = row[col.key];
+      doc.text(value === null || value === undefined ? "" : String(value), x + 4, y + 5, {
+        width: col.width - 8,
+        lineBreak: false,
+        ellipsis: true,
+      });
+      x += col.width;
+    }
+    y += rowHeight;
+  });
+
+  const range = doc.bufferedPageRange();
+  for (let i = 0; i < range.count; i++) {
+    doc.switchToPage(range.start + i);
+    doc
+      .font("Helvetica")
+      .fontSize(7)
+      .fillColor("#6b7f95")
+      .text(`Page ${i + 1} of ${range.count}`, left, doc.page.height - 30, {
+        width: tableWidth,
+        align: "right",
+        lineBreak: false,
+      });
+  }
+  return toBuffer(doc);
+}
+
 export type AssetsPdfColumn = { key: string; header: string; width: number };
 
 /** Landscape asset register table for the current filter set. */

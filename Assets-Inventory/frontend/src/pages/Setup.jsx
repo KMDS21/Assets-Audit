@@ -32,25 +32,46 @@ function CatalogueTab({ companyId, onChange }) {
   const categories = useApi((signal) => api(`/companies/${companyId}/categories`, { signal }), [companyId]);
   const types = useApi((signal) => api(`/companies/${companyId}/asset-types`, { signal }), [companyId]);
   const [modal, setModal] = useState(null);
-  const [form, setForm] = useState({ code: "", name: "", numberingPattern: "", categoryId: "" });
+  const [form, setForm] = useState({ code: "", name: "", numberingPattern: "", categoryId: "", categoryText: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   const openCategory = (c) => {
     setModal({ kind: "category", row: c });
-    setForm({ code: c?.code || "", name: c?.name || "", numberingPattern: c?.numberingPattern || "", categoryId: "" });
+    setForm({ code: c?.code || "", name: c?.name || "", numberingPattern: c?.numberingPattern || "", categoryId: "", categoryText: "" });
     setError("");
   };
   const openType = (t) => {
+    const initialCategory = t
+      ? (categories.data?.items || []).find((c) => c.id === t.categoryId)
+      : categories.data?.items?.[0];
     setModal({ kind: "type", row: t });
-    setForm({ code: t?.code || "", name: t?.name || "", numberingPattern: "", categoryId: t?.categoryId || categories.data?.items?.[0]?.id || "" });
+    setForm({
+      code: t?.code || "",
+      name: t?.name || "",
+      numberingPattern: "",
+      categoryId: t?.categoryId || initialCategory?.id || "",
+      categoryText: initialCategory?.name || "",
+    });
     setError("");
+  };
+
+  const onCategoryTextChange = (value) => {
+    const needle = value.trim().toLowerCase();
+    const match = (categories.data?.items || []).find(
+      (c) => c.name.toLowerCase() === needle || c.code.toLowerCase() === needle,
+    );
+    setForm((f) => ({ ...f, categoryText: value, categoryId: match?.id || "" }));
   };
 
   const submit = async (e) => {
     e.preventDefault();
-    setBusy(true);
     setError("");
+    if (modal.kind === "type" && !form.categoryId) {
+      setError("Choose a category from the list or type its exact name.");
+      return;
+    }
+    setBusy(true);
     try {
       if (modal.kind === "category") {
         const body = { code: form.code, name: form.name, ...(form.numberingPattern ? { numberingPattern: form.numberingPattern } : {}) };
@@ -152,7 +173,22 @@ function CatalogueTab({ companyId, onChange }) {
       </div>
       <SimpleModal open={Boolean(modal)} title={modal?.row ? `Edit ${modal.kind}` : `Add ${modal?.kind || "entry"}`} onClose={() => setModal(null)} onSubmit={submit} busy={busy} error={error}>
         {modal?.kind === "type" ? (
-          <div className="field"><label>Category *</label><select value={form.categoryId} onChange={(e) => setForm((f) => ({ ...f, categoryId: e.target.value }))} required>{catItems.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
+          <div className="field">
+            <label htmlFor="typeCategory">Category *</label>
+            <input
+              id="typeCategory"
+              list="typeCategoryOptions"
+              value={form.categoryText}
+              onChange={(e) => onCategoryTextChange(e.target.value)}
+              placeholder="Type or choose a category"
+              autoComplete="off"
+              required
+            />
+            <datalist id="typeCategoryOptions">
+              {catItems.map((c) => <option key={c.id} value={c.name}>{c.code}</option>)}
+            </datalist>
+            <small>Type the category name or code, or pick one from the list.</small>
+          </div>
         ) : null}
         <div className="form-grid two">
           <div className="field"><label>Code *</label><input value={form.code} onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))} maxLength={20} required /></div>

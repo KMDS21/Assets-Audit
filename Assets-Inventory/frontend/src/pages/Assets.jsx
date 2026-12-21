@@ -22,7 +22,7 @@ import {
 const CONDITIONS = ["NEW", "GOOD", "FAIR", "POOR", "DAMAGED"];
 const EMPTY_REFS = { locations: [], categories: [], types: [], holders: [] };
 
-function AssetFormModal({ open, asset, refs, onClose, onSaved, onRefsChanged }) {
+function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
   const { activeCompany, toast } = useApp();
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState(false);
@@ -37,9 +37,7 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved, onRefsChanged }) 
         name: asset.name || "",
         typeId: asset.typeId || "",
         locationId: asset.locationId || "",
-        holderName: "",
-        holderEmployeeNo: "",
-        holderDepartment: "",
+        holderId: "",
         brand: asset.brand || "",
         model: asset.model || "",
         serialNumber: asset.serialNumber || "",
@@ -59,9 +57,7 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved, onRefsChanged }) 
         name: "",
         typeId: refs.types[0]?.id || "",
         locationId: refs.locations.find((l) => l.isActive)?.id || refs.locations[0]?.id || "",
-        holderName: "",
-        holderEmployeeNo: "",
-        holderDepartment: "",
+        holderId: "",
         brand: "",
         model: "",
         serialNumber: "",
@@ -124,19 +120,12 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved, onRefsChanged }) 
                 warrantyNotes: form.warrantyNotes || undefined,
               }
             : {}),
-          ...(form.holderName
-            ? {
-                holderName: form.holderName,
-                holderEmployeeNo: form.holderEmployeeNo || undefined,
-                holderDepartment: form.holderDepartment || undefined,
-              }
-            : {}),
+          ...(form.holderId ? { holderId: form.holderId } : {}),
           conditionNote: form.conditionNote || undefined,
         };
         const created = await api(`/companies/${activeCompany.id}/assets`, { method: "POST", body });
         toast(`Asset ${created.assetNumber} registered`);
         saved = created;
-        if (form.holderName) onRefsChanged?.();
       }
       onSaved?.(saved);
       onClose();
@@ -185,20 +174,20 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved, onRefsChanged }) 
             </select>
           </div>
           {!editing ? (
-            <>
-              <div className="field">
-                <label htmlFor="holderName">Holder name</label>
-                <input id="holderName" value={form.holderName || ""} onChange={set("holderName")} maxLength={160} placeholder="Optional — leave blank for In store" />
-              </div>
-              <div className="field">
-                <label htmlFor="holderEmp">Employee number</label>
-                <input id="holderEmp" value={form.holderEmployeeNo || ""} onChange={set("holderEmployeeNo")} maxLength={60} />
-              </div>
-              <div className="field">
-                <label htmlFor="holderDept">Department</label>
-                <input id="holderDept" value={form.holderDepartment || ""} onChange={set("holderDepartment")} maxLength={120} />
-              </div>
-            </>
+            <div className="field full">
+              <label htmlFor="holderId">Holder</label>
+              <select id="holderId" value={form.holderId || ""} onChange={set("holderId")}>
+                <option value="">Unassigned (In store)</option>
+                {refs.holders.filter((h) => h.isActive).map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                    {h.employeeNo ? ` (${h.employeeNo})` : ""}
+                    {h.department ? ` - ${h.department}` : ""}
+                  </option>
+                ))}
+              </select>
+              <small>Holders added on the Holders page appear here. Leave blank for In store.</small>
+            </div>
           ) : null}
           <div className="field">
             <label htmlFor="assetBrand">Brand</label>
@@ -826,7 +815,7 @@ function AssetDetailModal({ id, refs, onRefsChanged, onClose, onChanged }) {
           ) : null}
 
           <QrModal open={qrOpen} asset={asset} onClose={() => setQrOpen(false)} />
-          {modal === "edit" ? <AssetFormModal open asset={asset} refs={refs} onClose={() => setModal("")} onSaved={reloadAll} onRefsChanged={onRefsChanged} /> : null}
+          {modal === "edit" ? <AssetFormModal open asset={asset} refs={refs} onClose={() => setModal("")} onSaved={reloadAll} /> : null}
           {modal === "holder" ? (
             <HolderModal
               asset={asset}

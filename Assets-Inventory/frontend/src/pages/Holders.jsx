@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, Modal, PageHead } from "../ui.jsx";
-import { EmptyPanel, ErrorPanel, LoadingPanel, RefreshIndicator, SearchClear, UserStatusPill, useApi, useDebouncedValue } from "../backend-ui.jsx";
+import { DownloadButton, EmptyPanel, ErrorPanel, LoadingPanel, RefreshIndicator, SearchClear, UserStatusPill, useApi, useDebouncedValue } from "../backend-ui.jsx";
 
 function HolderForm({ open, holder, companyId, onClose, onSaved }) {
   const { toast } = useApp();
@@ -101,9 +101,15 @@ export default function Holders() {
     }
   };
 
+  const exportQs = qs({
+    search: debouncedSearch,
+    includeInactive: includeInactive ? "1" : "",
+  });
+
   return (
     <>
       <PageHead title="Holders" sub={`Names on assets at ${activeCompany.name}`}>
+        <DownloadButton path={`/companies/${companyId}/holders/export.pdf${exportQs}`} filename="holders-export.pdf" label="Download PDF" className="btn subtle" />
         <button type="button" className="btn primary" onClick={() => setModal({ holder: null })}><Icon name="plus" size={16} /> Add holder</button>
       </PageHead>
       <section className="panel">
