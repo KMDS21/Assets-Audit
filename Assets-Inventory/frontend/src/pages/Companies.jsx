@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, Modal, PageHead, Pill, humanize } from "../ui.jsx";
@@ -21,11 +21,16 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
   const [form, setForm] = useState(emptyForm);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [locationsLoading, setLocationsLoading] = useState(false);
+  const [locationsLoaded, setLocationsLoaded] = useState(false);
   const editing = Boolean(company?.id);
 
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     setError("");
+    setLocationsLoading(false);
+    setLocationsLoaded(false);
     if (company) {
       setForm({
         code: company.code || "",
@@ -38,14 +43,43 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
         managerId: "",
         locations: [],
       });
+      if (company.id) {
+        setLocationsLoading(true);
+        api(`/companies/${company.id}/locations`)
+          .then((res) => {
+            if (cancelled) return;
+            const locs = (res.items || []).map((loc) => ({
+              id: loc.id,
+              code: loc.code || "",
+              name: loc.name || "",
+              address: loc.address || "",
+              isActive: loc.isActive ?? true,
+            }));
+            setForm((f) => ({ ...f, locations: locs }));
+            setLocationsLoaded(true);
+          })
+          .catch((err) => {
+            if (cancelled) return;
+            setError(err?.message || "The company locations could not be loaded.");
+          })
+          .finally(() => {
+            if (!cancelled) setLocationsLoading(false);
+          });
+      } else {
+        setLocationsLoaded(true);
+      }
     } else {
       setForm({ ...emptyForm, locations: [] });
+      setLocationsLoaded(true);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [open, company]);
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   const addLocation = () =>
-    setForm((f) => ({ ...f, locations: [...f.locations, { code: "", name: "", address: "" }] }));
+    setForm((f) => ({ ...f, locations: [...f.locations, { code: "", name: "", address: "", isActive: true }] }));
   const updateLocation = (index, key, value) =>
     setForm((f) => ({
       ...f,
@@ -57,21 +91,25 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
   const submit = async (e) => {
     e.preventDefault();
     setError("");
-    const normalizedLocations = editing
-      ? []
-      : form.locations
-          .map((loc) => ({
-            code: loc.code.trim().toUpperCase(),
-            name: loc.name.trim(),
-            address: loc.address.trim() || undefined,
-          }))
-          .filter((loc) => loc.code || loc.name || loc.address);
+    if (editing && !locationsLoaded) {
+      setError(locationsLoading ? "Locations are still loading." : "The company locations could not be loaded. Close and reopen this dialog.");
+      return;
+    }
+    const normalizedLocations = form.locations
+      .map((loc) => ({
+        ...(loc.id ? { id: loc.id } : {}),
+        code: loc.code.trim().toUpperCase(),
+        name: loc.name.trim(),
+        address: loc.address.trim() || undefined,
+        ...(editing ? { isActive: loc.isActive !== false } : {}),
+      }))
+      .filter((loc) => loc.id || loc.code || loc.name || loc.address);
     if (normalizedLocations.some((loc) => !loc.code || !loc.name)) {
       setError("Each location needs both a code and a name.");
       return;
     }
     const maxLocations = Number(form.maxLocations) || 0;
-    if (!editing && maxLocations > 0 && normalizedLocations.length > maxLocations) {
+    if (maxLocations > 0 && normalizedLocations.length > maxLocations) {
       setError(
         `This company's location limit is ${maxLocations}. Remove ${normalizedLocations.length - maxLocations} location(s) or raise the limit.`,
       );
@@ -87,6 +125,7 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
             maxUsers: Number(form.maxUsers),
             maxAssets: Number(form.maxAssets),
             maxLocations: Number(form.maxLocations),
+            locations: normalizedLocations,
           },
         });
         toast("Company updated");
@@ -131,7 +170,7 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
           <button type="button" className="btn subtle" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" form="companyForm" className="btn primary" disabled={busy}>
+          <button type="submit" form="companyForm" className="btn primary" disabled={busy || locationsLoading || (editing && !locationsLoaded)}>
             {busy ? "Saving…" : editing ? "Save changes" : "Create company"}
           </button>
         </>
@@ -179,24 +218,28 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
                   </select>
                 </div>
               ) : null}
-              <div className="field">
-                <label htmlFor="maxUsers">Account limit</label>
-                <input id="maxUsers" type="number" min="1" value={form.maxUsers} onChange={set("maxUsers")} />
-              </div>
-              <div className="field">
-                <label htmlFor="maxAssets">Asset limit</label>
-                <input id="maxAssets" type="number" min="1" value={form.maxAssets} onChange={set("maxAssets")} />
-              </div>
-              <div className="field">
-                <label htmlFor="maxLocations">Location limit</label>
-                <input id="maxLocations" type="number" min="1" value={form.maxLocations} onChange={set("maxLocations")} />
-              </div>
-              <div className="field full">
+            </>
+          ) : null}
+          <div className="field">
+            <label htmlFor={editing ? "editMaxUsers" : "maxUsers"}>Account limit</label>
+            <input id={editing ? "editMaxUsers" : "maxUsers"} type="number" min="1" value={form.maxUsers} onChange={set("maxUsers")} />
+          </div>
+          <div className="field">
+            <label htmlFor={editing ? "editMaxAssets" : "maxAssets"}>Asset limit</label>
+            <input id={editing ? "editMaxAssets" : "maxAssets"} type="number" min="1" value={form.maxAssets} onChange={set("maxAssets")} />
+          </div>
+          <div className="field">
+            <label htmlFor={editing ? "editMaxLocations" : "maxLocations"}>Location limit</label>
+            <input id={editing ? "editMaxLocations" : "maxLocations"} type="number" min="1" value={form.maxLocations} onChange={set("maxLocations")} />
+          </div>
+          <div className="field full">
                 <div className="panel-head" style={{ padding: 0, marginBottom: 8 }}>
                   <div>
                     <label>Locations</label>
                     <p className="muted small">
-                      Add the company's locations now, or create more later on the Locations page.
+                      {editing
+                        ? "Edit this company's locations, add new ones, or remove unused ones."
+                        : "Add the company's locations now, or create more later on the Locations page."}
                     </p>
                   </div>
                   <button
@@ -204,17 +247,20 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
                     className="btn subtle sm"
                     onClick={addLocation}
                     disabled={
-                      Number(form.maxLocations) > 0 &&
-                      form.locations.length >= Number(form.maxLocations)
+                      locationsLoading ||
+                      (Number(form.maxLocations) > 0 &&
+                        form.locations.length >= Number(form.maxLocations))
                     }
                   >
                     <Icon name="plus" size={15} /> Add location
                   </button>
                 </div>
-                {form.locations.length ? (
+                {editing && locationsLoading ? (
+                  <p className="muted small">Loading locations...</p>
+                ) : form.locations.length ? (
                   <div className="form-stack">
                     {form.locations.map((loc, index) => (
-                      <div key={index} className="form-grid three">
+                      <div key={loc.id || index} className="form-grid three">
                         <div className="field">
                           <label htmlFor={`locCode${index}`}>Code *</label>
                           <input
@@ -239,13 +285,25 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
                         </div>
                         <div className="field">
                           <label htmlFor={`locAddress${index}`}>Address</label>
-                          <div style={{ display: "flex", gap: 8 }}>
+                          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                             <input
                               id={`locAddress${index}`}
                               value={loc.address}
                               onChange={(e) => updateLocation(index, "address", e.target.value)}
                               maxLength={300}
                             />
+                            {editing ? (
+                              <select
+                                className="select"
+                                style={{ width: 110, flex: "0 0 auto" }}
+                                value={loc.isActive ? "1" : "0"}
+                                onChange={(e) => updateLocation(index, "isActive", e.target.value === "1")}
+                                aria-label={`Location ${index + 1} status`}
+                              >
+                                <option value="1">Active</option>
+                                <option value="0">Inactive</option>
+                              </select>
+                            ) : null}
                             <button
                               type="button"
                               className="btn sm danger ghost"
@@ -262,24 +320,7 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
                 ) : (
                   <p className="muted small">No locations added yet.</p>
                 )}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="field">
-                <label htmlFor="editMaxUsers">Account limit</label>
-                <input id="editMaxUsers" type="number" min="1" value={form.maxUsers} onChange={set("maxUsers")} />
-              </div>
-              <div className="field">
-                <label htmlFor="editMaxAssets">Asset limit</label>
-                <input id="editMaxAssets" type="number" min="1" value={form.maxAssets} onChange={set("maxAssets")} />
-              </div>
-              <div className="field">
-                <label htmlFor="editMaxLocations">Location limit</label>
-                <input id="editMaxLocations" type="number" min="1" value={form.maxLocations} onChange={set("maxLocations")} />
-              </div>
-            </>
-          )}
+          </div>
         </div>
         <div className="error-text" role="alert">{error}</div>
       </form>
@@ -345,7 +386,6 @@ function StatusModal({ company, onClose, onSaved }) {
 export default function Companies() {
   const { can, selectCompany, isPlatform, companies: sessionCompanies, session, confirm, toast, reloadSession, clearCompany, activeCompany } = useApp();
   const [q, setQ] = useState("");
-  const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -356,9 +396,9 @@ export default function Companies() {
   const list = useApi(
     (signal) =>
       isPlatform
-        ? api(`/companies${qs({ q: debouncedQ, status, page, pageSize: 20 })}`, { signal })
+        ? api(`/companies${qs({ q: debouncedQ, page, pageSize: 20 })}`, { signal })
         : Promise.resolve({ items: sessionCompanies, total: sessionCompanies.length }),
-    [debouncedQ, status, page, isPlatform, sessionCompanies.length],
+    [debouncedQ, page, isPlatform, sessionCompanies.length],
   );
 
   useEffect(() => {
@@ -369,7 +409,6 @@ export default function Companies() {
   const items = list.data?.items || [];
   const total = list.data?.total || 0;
   const pages = Math.max(1, Math.ceil(total / 20));
-  const activeCount = useMemo(() => items.filter((c) => c.status === "ACTIVE").length, [items]);
 
   const openCreate = () => {
     setEditing(null);
@@ -411,7 +450,7 @@ export default function Companies() {
         <div className="panel-head">
           <div>
             <h3>Portfolio</h3>
-            <p>{total} compan{total === 1 ? "y" : "ies"} · {activeCount} active on this page</p>
+            <p>{total} compan{total === 1 ? "y" : "ies"}</p>
           </div>
           <div className="toolbar-inline">
             <label className={`search-input ${q ? "has-clear" : ""}`}>
@@ -419,12 +458,6 @@ export default function Companies() {
               <input value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Search name or code" aria-label="Search companies" />
               <SearchClear value={q} onClear={() => { setQ(""); setPage(1); }} />
             </label>
-            <select className="select" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} aria-label="Filter by status">
-              <option value="">All statuses</option>
-              <option value="ACTIVE">Active</option>
-              <option value="SUSPENDED">Suspended</option>
-              <option value="ARCHIVED">Archived</option>
-            </select>
           </div>
         </div>
 

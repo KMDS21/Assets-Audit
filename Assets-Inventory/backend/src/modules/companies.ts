@@ -36,7 +36,7 @@ import { badRequest, conflict, forbidden, notFound } from "../lib/errors.ts";
 import { ah, body, query, uuidParam } from "../lib/http.ts";
 import { countCompanyLocations } from "../lib/locations.ts";
 import { previewNumbering, validatePatternOrThrow } from "../lib/numbering-service.ts";
-import { withScopedDb, type Db } from "../lib/prisma.ts";
+import { withScopedDb, isUniqueViolation, type Db } from "../lib/prisma.ts";
 import {
   serializeAssetType,
   serializeCategory,
@@ -332,39 +332,202 @@ export function companiesRouter(): Router {
       const actor = req.actor!;
       const companyId = uuidParam(req.params.companyId, "Company");
       const input = body(companyUpdateSchema, req);
-      const result = await withScopedDb(actor, async (tx) => {
-        const company = await authorizeCompany(tx, actor, companyId);
-        const counts = await companyCounts(tx, company.id);
-        if (input.maxUsers !== undefined && input.maxUsers < counts.users) {
-          throw conflict("New account limit is below the current number of accounts.", "LIMIT_BELOW_USAGE");
-        }
-        if (input.maxAssets !== undefined && input.maxAssets < counts.assets) {
-          throw conflict("New asset limit is below the current number of assets.", "LIMIT_BELOW_USAGE");
-        }
-        if (input.maxLocations !== undefined && input.maxLocations < counts.locations) {
-          throw conflict("New location limit is below the current number of locations.", "LIMIT_BELOW_USAGE");
-        }
-        const updated = await tx.company.update({
-          where: { id: company.id },
-          data: {
-            ...(input.name !== undefined ? { name: input.name } : {}),
-            ...(input.maxUsers !== undefined ? { maxUsers: input.maxUsers } : {}),
-            ...(input.maxAssets !== undefined ? { maxAssets: input.maxAssets } : {}),
-            ...(input.maxLocations !== undefined ? { maxLocations: input.maxLocations } : {}),
-          },
+      let result;
+      try {
+        result = await withScopedDb(actor, async (tx) => {
+          const company = await authorizeCompany(tx, actor, companyId);
+          const counts = await companyCounts(tx, company.id);
+
+          const locationInputs = input.locations?.map((loc) => ({
+            id: loc.id,
+            code: loc.code.trim().toUpperCase(),
+            name: loc.name.trim(),
+            address: loc.address?.trim() || null,
+            isActive: loc.isActive ?? true,
+          }));
+          if (locationInputs) {
+            const seenCodes = new Set<string>();
+            for (const loc of locationInputs) {
+              if (seenCodes.has(loc.code)) {
+                throw conflict(`Duplicate location code ${loc.code}.`, "LOCATION_CODE_TAKEN");
+              }
+              seenCodes.add(loc.code);
+            }
+            const effectiveMax = input.maxLocations ?? company.maxLocations;
+            if (locationInputs.length > effectiveMax) {
+              throw conflict(
+                `Company ${company.code} has reached its location limit (${effectiveMax}).`,
+                "LOCATION_LIMIT",
+                { companyId: company.id },
+              );
+            }
+          }
+
+          if (input.maxUsers !== undefined && input.maxUsers < counts.users) {
+            throw conflict("New account limit is below the current number of accounts.", "LIMIT_BELOW_USAGE");
+          }
+          if (input.maxAssets !== undefined && input.maxAssets < counts.assets) {
+            throw conflict("New asset limit is below the current number of assets.", "LIMIT_BELOW_USAGE");
+          }
+          const finalLocationCount = locationInputs ? locationInputs.length : counts.locations;
+          if (input.maxLocations !== undefined && input.maxLocations < finalLocationCount) {
+            throw conflict("New location limit is below the current number of locations.", "LIMIT_BELOW_USAGE");
+          }
+
+          const updated = await tx.company.update({
+            where: { id: company.id },
+            data: {
+              ...(input.name !== undefined ? { name: input.name } : {}),
+              ...(input.maxUsers !== undefined ? { maxUsers: input.maxUsers } : {}),
+              ...(input.maxAssets !== undefined ? { maxAssets: input.maxAssets } : {}),
+              ...(input.maxLocations !== undefined ? { maxLocations: input.maxLocations } : {}),
+            },
+          });
+
+          if (locationInputs) {
+            const existing = await tx.location.findMany({
+              where: { companyId: company.id, deletedAt: null },
+            });
+            const existingById = new Map(existing.map((loc) => [loc.id, loc]));
+            const keptIds = new Set<string>();
+            for (const loc of locationInputs) {
+              if (!loc.id) continue;
+              if (!existingById.has(loc.id)) {
+                throw notFound("One of the locations was not found for this company.");
+              }
+              keptIds.add(loc.id);
+            }
+
+            const removed = existing.filter((loc) => !keptIds.has(loc.id));
+            for (const loc of removed) {
+              const assets = await tx.asset.count({
+                where: { locationId: loc.id, companyId: company.id, deletedAt: null },
+              });
+              if (assets > 0) {
+                throw conflict(`Location ${loc.code} still holds assets.`, "LOCATION_IN_USE");
+              }
+              const scopedUsers = await tx.userLocation.count({ where: { locationId: loc.id } });
+              if (scopedUsers > 0) {
+                throw conflict(`Location ${loc.code} is still used as an account scope.`, "LOCATION_IN_USE");
+              }
+            }
+
+            const now = new Date();
+            for (const loc of removed) {
+              await tx.location.update({ where: { id: loc.id }, data: { deletedAt: now } });
+              await writeAudit(tx, {
+                companyId: company.id,
+                actor: auditActor(actor),
+                action: "location_deleted",
+                entityType: "location",
+                entityId: loc.id,
+                entityLabel: loc.code,
+                summary: `Deleted location ${loc.name}`,
+              });
+            }
+
+            // Move changed codes aside first so two locations can swap codes safely.
+            const reservedCodes = new Set([
+              ...existing.map((loc) => loc.code.toUpperCase()),
+              ...locationInputs.map((loc) => loc.code),
+            ]);
+            const tempCode = (id: string) => {
+              const compact = id.replace(/-/g, "").toUpperCase();
+              let code = `TMP${compact.slice(0, 16)}`;
+              let counter = 0;
+              while (reservedCodes.has(code)) {
+                counter += 1;
+                code = `TMP${counter}${compact.slice(0, 15)}`.slice(0, 20);
+              }
+              reservedCodes.add(code);
+              return code;
+            };
+            for (const loc of locationInputs) {
+              if (!loc.id) continue;
+              const current = existingById.get(loc.id)!;
+              if (current.code.toUpperCase() !== loc.code) {
+                await tx.location.update({ where: { id: loc.id }, data: { code: tempCode(loc.id) } });
+              }
+            }
+
+            for (const loc of locationInputs) {
+              if (loc.id) {
+                const current = existingById.get(loc.id)!;
+                const saved = await tx.location.update({
+                  where: { id: loc.id },
+                  data: {
+                    code: loc.code,
+                    name: loc.name,
+                    address: loc.address,
+                    isActive: loc.isActive,
+                  },
+                });
+                await writeAudit(tx, {
+                  companyId: company.id,
+                  actor: auditActor(actor),
+                  action: "location_updated",
+                  entityType: "location",
+                  entityId: saved.id,
+                  entityLabel: saved.code,
+                  summary: `Updated location ${saved.name}`,
+                  details: {
+                    from: {
+                      code: current.code,
+                      name: current.name,
+                      address: current.address,
+                      isActive: current.isActive,
+                    },
+                    to: {
+                      code: saved.code,
+                      name: saved.name,
+                      address: saved.address,
+                      isActive: saved.isActive,
+                    },
+                  },
+                });
+              } else {
+                const saved = await tx.location.create({
+                  data: {
+                    companyId: company.id,
+                    code: loc.code,
+                    name: loc.name,
+                    address: loc.address,
+                    isActive: loc.isActive,
+                  },
+                });
+                await writeAudit(tx, {
+                  companyId: company.id,
+                  actor: auditActor(actor),
+                  action: "location_created",
+                  entityType: "location",
+                  entityId: saved.id,
+                  entityLabel: saved.code,
+                  summary: `Created location ${saved.name}`,
+                  details: { code: saved.code, companyId: company.id },
+                });
+              }
+            }
+          }
+
+          const nextCounts = await companyCounts(tx, company.id);
+          await writeAudit(tx, {
+            companyId: company.id,
+            actor: auditActor(actor),
+            action: "company_updated",
+            entityType: "company",
+            entityId: company.id,
+            entityLabel: company.code,
+            summary: `Updated company ${updated.name}`,
+            details: input,
+          });
+          return companyPayload(updated, nextCounts);
         });
-        await writeAudit(tx, {
-          companyId: company.id,
-          actor: auditActor(actor),
-          action: "company_updated",
-          entityType: "company",
-          entityId: company.id,
-          entityLabel: company.code,
-          summary: `Updated company ${updated.name}`,
-          details: input,
-        });
-        return companyPayload(updated, counts);
-      });
+      } catch (err) {
+        if (isUniqueViolation(err)) {
+          throw conflict("This company already has a location with that code.", "LOCATION_CODE_TAKEN");
+        }
+        throw err;
+      }
       res.json(result);
     }),
   );

@@ -78,6 +78,9 @@ export const companyUpdateSchema = z.object({
   maxUsers: z.coerce.number().int().min(1).max(100000).optional(),
   maxAssets: z.coerce.number().int().min(1).max(1000000).optional(),
   maxLocations: z.coerce.number().int().min(1).max(1000).optional(),
+  // Optional full location list. When present, existing locations missing from
+  // the list are soft-deleted and rows without an id are created.
+  locations: z.array(locationSchema.extend({ id: uuidSchema.optional() })).max(1000).optional(),
 });
 
 export const companyStatusSchema = z.object({
