@@ -439,29 +439,46 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     assert.equal(patchDeleted.status, 404);
   });
 
-  await t.test("accounts and roles: company manager creates auditors only", async () => {
+  await t.test("accounts and roles: provider team manages company accounts", async () => {
     const token = state.manager!.token;
     const usernameA = `cma${suffix.toLowerCase()}`;
+    const emailA = `${usernameA}@example.test`;
     const managerA = await auth(request(app).post(`/api/v1/companies/${state.companyA!.id}/users`), token).send({
       name: "Company Manager Alpha",
       username: usernameA,
+      email: emailA,
       roleKey: "COMPANY_MANAGER",
     });
     assert.equal(managerA.status, 201, JSON.stringify(managerA.body));
     assert.ok(managerA.body.temp_password);
     state.managerA = await login(app, state.companyA!.code, usernameA, managerA.body.temp_password);
 
+    // Username or email can sign in without a company code.
+    const emailLogin = await request(app).post("/api/v1/auth/login").send({
+      username: emailA,
+      password: managerA.body.temp_password,
+    });
+    assert.equal(emailLogin.status, 200, JSON.stringify(emailLogin.body));
+
+    // Company managers cannot create accounts; provisioning is provider-team only.
     const forbiddenManager = await auth(
       request(app).post(`/api/v1/companies/${state.companyA!.id}/users`),
       state.managerA!.token,
     ).send({ name: "Another Manager", username: `cmb${suffix.toLowerCase()}`, roleKey: "COMPANY_MANAGER" });
     assert.equal(forbiddenManager.status, 403);
-    expectErrorFormat(forbiddenManager.body, "ROLE_NOT_ALLOWED");
+    expectErrorFormat(forbiddenManager.body, "PLATFORM_ONLY");
+
+    const forbiddenAuditor = await auth(
+      request(app).post(`/api/v1/companies/${state.companyA!.id}/users`),
+      state.managerA!.token,
+    ).send({ name: "Blocked Auditor", username: `blk${suffix.toLowerCase()}`, roleKey: "COMPANY_AUDITOR" });
+    assert.equal(forbiddenAuditor.status, 403);
+    expectErrorFormat(forbiddenAuditor.body, "PLATFORM_ONLY");
 
     const usernameAuditor = `aua${suffix.toLowerCase()}`;
     const auditor = await auth(
       request(app).post(`/api/v1/companies/${state.companyA!.id}/users`),
-      state.managerA!.token,
+      token,
     ).send({ name: "Auditor Alpha", username: usernameAuditor, roleKey: "COMPANY_AUDITOR" });
     assert.equal(auditor.status, 201, JSON.stringify(auditor.body));
     state.auditorA = await login(app, state.companyA!.code, usernameAuditor, auditor.body.temp_password);

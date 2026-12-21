@@ -80,8 +80,11 @@ export function providerRouter(): Router {
       const passwordHash = await hashPassword(tempPassword);
       const created = await withSystemDb(async (tx) => {
         const roleId = await providerRoleId(tx, "PROVIDER_MANAGER");
-        const existing = await tx.user.findUnique({ where: { loginKey } });
-        if (existing) throw badRequest("That username is already used by a provider manager.", "USERNAME_TAKEN");
+        const existing = await tx.user.findFirst({
+          where: { username, deletedAt: null },
+          select: { id: true },
+        });
+        if (existing) throw badRequest("That username is already used. Choose another username.", "USERNAME_TAKEN");
         const user = await tx.user.create({
           data: {
             companyId: null,

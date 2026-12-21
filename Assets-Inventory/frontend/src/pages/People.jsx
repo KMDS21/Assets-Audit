@@ -150,7 +150,7 @@ function UserForm({ open, user, companyId, roles, locations, onClose, onSaved })
 }
 
 export default function People() {
-  const { activeCompany, can, roleKey, isPlatform, toast } = useApp();
+  const { activeCompany, can, isPlatform, toast } = useApp();
   const companyId = activeCompany?.id || "";
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -176,11 +176,12 @@ export default function People() {
   );
 
   if (!companyId) return (<><PageHead title="People" /><div className="panel"><EmptyPanel title="No company selected" /></div></>);
+  if (!isPlatform) return (<><PageHead title="People" /><div className="panel"><EmptyPanel title="Not available" text="Company accounts are managed by the provider team." /></div></>);
   if (!can("users_manage")) return (<><PageHead title="People" /><div className="panel"><EmptyPanel title="Not available" text="You do not have permission to manage accounts." /></div></>);
 
   const items = list.data?.items || [];
   const locs = locations.data?.items || [];
-  const roles = roleKey === "COMPANY_MANAGER" ? ["COMPANY_AUDITOR"] : ["COMPANY_MANAGER", "COMPANY_AUDITOR"];
+  const roles = ["COMPANY_MANAGER", "COMPANY_AUDITOR"];
   const counts = companyInfo.data?.counts;
   const maxUsers = companyInfo.data?.maxUsers || activeCompany.maxUsers || 0;
 
@@ -206,11 +207,11 @@ export default function People() {
   return (
     <>
       <PageHead
-        title={roleKey === "COMPANY_MANAGER" || !isPlatform ? "Auditors" : "People"}
+        title="People"
         sub={`${activeCompany.name} accounts${maxUsers ? ` · ${counts?.users ?? items.length} of ${maxUsers}` : ""}`}
       >
         <button type="button" className="btn primary" onClick={() => { setEditing(null); setFormOpen(true); }}>
-          <Icon name="plus" size={16} /> {roles.length === 1 ? "Add auditor" : "Add account"}
+          <Icon name="plus" size={16} /> Add account
         </button>
       </PageHead>
 
@@ -218,7 +219,7 @@ export default function People() {
         <div className="panel-head">
           <div>
             <h3>Login accounts</h3>
-            <p>{roleKey === "COMPANY_MANAGER" || !isPlatform ? "Company managers can create and manage auditors only." : "Company managers and auditors."}</p>
+            <p>Company managers and auditors, managed by the provider team.</p>
           </div>
         </div>
         {list.loading && !list.data ? <LoadingPanel label="Loading accounts…" /> : list.error && !list.data ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (

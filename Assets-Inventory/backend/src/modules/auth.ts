@@ -1,7 +1,7 @@
 /* Authentication, refresh-token rotation, password changes and /me. */
 import crypto from "node:crypto";
 import { Router, type Request, type Response } from "express";
-import type { Company } from "@prisma/client";
+import type { Company, Prisma } from "@prisma/client";
 import { changePasswordSchema, loginSchema, type RoleKey } from "@assetflow/shared";
 import { loadConfig, REFRESH_COOKIE, ACCESS_TOKEN_TYPE, type AppConfig } from "../config/env.ts";
 import { accessibleCompanyIds, homeForRole } from "../lib/access.ts";
@@ -130,51 +130,54 @@ export function authRouter(): Router {
       const key = throttleKey(req, throttleIdentity);
       checkThrottle(key);
 
-      let ambiguous = false;
-      const user = await withSystemDb(async (tx) => {
+      // Resolve candidate accounts by username or email. A company code is still
+      // accepted for backwards compatibility, but the UI no longer asks for it.
+      const identifier = input.username.trim();
+      const candidates = await withSystemDb(async (tx) => {
+        let companyId: string | null = null;
+        let providerOnly = false;
         if (hasCode) {
-          if (!isPlatform) {
+          if (isPlatform) {
+            providerOnly = true;
+          } else {
             const company = await tx.company.findFirst({
               where: { code: { equals: rawCode, mode: "insensitive" }, deletedAt: null },
             });
-            if (!company) return null;
+            if (!company) return [];
+            companyId = company.id;
           }
-          return tx.user.findUnique({
-            where: { loginKey: `${prefix}:${usernameLower}` },
-            include: { role: true, company: true },
-          });
         }
-        // No company code: usernames are unique in the common case. If two companies
-        // share the same username, ask for the company code rather than guessing.
-        const matches = await tx.user.findMany({
-          where: { username: usernameLower, deletedAt: null },
+        const where: Prisma.UserWhereInput = {
+          deletedAt: null,
+          OR: [
+            { username: usernameLower },
+            { email: { equals: identifier, mode: "insensitive" } },
+          ],
+          ...(companyId ? { companyId } : {}),
+          ...(providerOnly ? { userType: "PROVIDER" } : {}),
+        };
+        return tx.user.findMany({
+          where,
           include: { role: true, company: true },
-          take: 2,
+          take: 20,
         });
-        if (matches.length > 1) {
-          ambiguous = true;
-          return null;
-        }
-        return matches[0] ?? null;
       });
 
-      if (ambiguous) {
-        throw new AppError(
-          "This username is used in more than one company. Please enter your company code.",
-          400,
-          "COMPANY_CODE_REQUIRED",
-        );
+      let user: (typeof candidates)[number] | null = null;
+      for (const candidate of candidates) {
+        if (!(await verifyPassword(candidate.passwordHash, input.password))) continue;
+        if (user) {
+          // The same identifier and password match more than one account; never guess.
+          user = null;
+          break;
+        }
+        user = candidate;
       }
       if (!user) {
         failThrottle(key);
         throw unauthorized("Invalid username or password.", "INVALID_CREDENTIALS");
       }
       await assertAccountUsable(user, user.company);
-      const ok = await verifyPassword(user.passwordHash, input.password);
-      if (!ok) {
-        failThrottle(key);
-        throw unauthorized("Invalid username or password.", "INVALID_CREDENTIALS");
-      }
       failures.delete(key);
 
       // When a company code is supplied, enforce that the account type matches it.

@@ -23,8 +23,6 @@ export function workspaceNav(session, company) {
       { key: "setup", label: "Set-up", icon: "setup", show: session.can("settings_manage", "locations_manage", "categories_manage", "roles_manage") },
       { key: "import", label: "Import", icon: "import", show: session.can("import") && feature("import_export") },
     );
-  } else if (session.can("users_manage")) {
-    items.push({ key: "people", label: "People", icon: "users", show: true });
   }
   items.push({ key: "reports", label: "Reports", icon: "reports", show: session.can("reports_view") && feature("reports") });
   items.push({ key: "activity", label: isAuditor(session) ? "Activity" : "Activity", icon: "audit", show: session.can("audit_view") && feature("audit") });

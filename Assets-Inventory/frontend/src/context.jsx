@@ -458,12 +458,12 @@ export function AppProvider({ children }) {
   }, [loadSession, pickCompany]);
 
   const signIn = useCallback(
-    async ({ companyCode, username, password }) => {
+    async ({ username, password }) => {
       setLoginNotice("");
       setLoginError("");
       const r = await api("/auth/login", {
         method: "POST",
-        body: { ...(companyCode ? { companyCode } : {}), username, password },
+        body: { username, password },
         noAuthRedirect: true,
         retry: false,
       });

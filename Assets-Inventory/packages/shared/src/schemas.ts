@@ -40,10 +40,10 @@ export const paginationSchema = z.object({
 });
 
 export const loginSchema = z.object({
-  // Optional: most accounts can sign in with username + password only. If the same
-  // username exists in more than one company, the caller must supply the company code.
+  // Kept for API compatibility; the sign-in screen no longer asks for it.
   companyCode: z.preprocess(emptyToUndefined, z.string().trim().max(40).optional()),
-  username: z.string().trim().min(1, "Username is required.").max(80),
+  // Accepts either the account username or the account email address.
+  username: z.string().trim().min(1, "Username or email is required.").max(200),
   password: z.string().min(1, "Password is required.").max(200),
 });
 

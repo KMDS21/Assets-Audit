@@ -17,7 +17,7 @@ import { findAssignedLocation } from "../lib/locations.ts";
 import { generateTempPassword, hashPassword } from "../lib/password.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { serializeUser } from "../lib/serializers.ts";
-import { requireAuth, requirePermission } from "../middleware/auth.ts";
+import { requireAuth, requirePermission, requirePlatform } from "../middleware/auth.ts";
 
 const COMPANY_ROLES = ["COMPANY_MANAGER", "COMPANY_AUDITOR"] as const;
 type CompanyRoleKey = (typeof COMPANY_ROLES)[number];
@@ -30,15 +30,11 @@ function actorAudit(actor: AccessContext) {
   return { userId: actor.userId, name: actor.name, roleKey: actor.roleKey };
 }
 
-/** Can the caller create/manage this role in a company? */
+/** Company accounts are provisioned and managed by the provider/platform team only. */
 function assertCanManageRole(actor: AccessContext, targetRole: string): void {
-  if (actor.roleKey === "COMPANY_MANAGER") {
-    if (targetRole !== "COMPANY_AUDITOR") {
-      throw forbidden("Company managers can only create and manage auditor accounts.", "ROLE_NOT_ALLOWED");
-    }
-    return;
+  if (!actor.isPlatform) {
+    throw forbidden("Company accounts are managed by the provider team only.", "PLATFORM_ONLY");
   }
-  if (!actor.isPlatform) throw forbidden("You do not have permission to do this.", "FORBIDDEN");
   const creatable = CREATABLE_ROLE_KEYS[actor.roleKey] || [];
   if (!creatable.includes(targetRole as RoleKey) || !isCompanyRole(targetRole)) {
     throw forbidden(`Your role cannot create or manage ${targetRole} accounts.`, "ROLE_NOT_ALLOWED");
@@ -94,8 +90,8 @@ export function usersRouter(): Router {
   router.use(requireAuth);
   // Scope the permission guard to account routes so this router can be mounted at /api/v1
   // without affecting unrelated endpoints.
-  router.use("/companies/:companyId/users", requirePermission("users_manage"));
-  router.use("/users", requirePermission("users_manage"));
+  router.use("/companies/:companyId/users", requirePlatform, requirePermission("users_manage"));
+  router.use("/users", requirePlatform, requirePermission("users_manage"));
 
   router.get(
     "/companies/:companyId/users",
@@ -107,7 +103,6 @@ export function usersRouter(): Router {
         const where: Prisma.UserWhereInput = {
           companyId,
           userType: "COMPANY",
-          ...(actor.roleKey === "COMPANY_MANAGER" ? { role: { key: "COMPANY_AUDITOR" } } : {}),
         };
         const users = await tx.user.findMany({
           where,
@@ -142,9 +137,14 @@ export function usersRouter(): Router {
         if (count >= company.maxUsers) {
           throw conflict("This company has reached its account limit.", "USER_LIMIT");
         }
+        const usernameClash = await tx.user.findFirst({
+          where: { username, deletedAt: null },
+          select: { id: true },
+        });
+        if (usernameClash) throw conflict("That username is already used. Choose another username.", "USERNAME_TAKEN");
         const loginKey = `${company.code.toUpperCase()}:${username}`;
         const clash = await tx.user.findUnique({ where: { loginKey } });
-        if (clash) throw conflict("That username is already used in this company.", "USERNAME_TAKEN");
+        if (clash) throw conflict("That username is already used. Choose another username.", "USERNAME_TAKEN");
         const locationIds = await validateLocationIds(tx, company.id, input.locationIds);
         const user = await tx.user.create({
           data: {
