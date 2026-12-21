@@ -945,7 +945,7 @@ export default function Assets() {
         {importExportEnabled && can("export") ? (
           <>
             <DownloadButton path={`/assets/export.xlsx${exportQs}`} filename="assets-export.xlsx" label="Export XLSX" className="btn subtle" />
-            <DownloadButton path={`/assets/export.csv${exportQs}`} filename="assets-export.csv" label="CSV" className="btn subtle" icon={null} />
+            <DownloadButton path={`/assets/export.pdf${exportQs}`} filename="assets-export.pdf" label="Download PDF" className="btn subtle" />
           </>
         ) : null}
         {importExportEnabled && isPlatform && can("import") ? (

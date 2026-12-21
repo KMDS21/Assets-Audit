@@ -16,6 +16,7 @@ import { loadConfig } from "../config/env.ts";
 import { badRequest, conflict, notFound } from "../lib/errors.ts";
 import { ah, body, formatDateOnly, looksLikeUuid, parseDateOnly, query, uuidParam } from "../lib/http.ts";
 import { listCompanyLocations } from "../lib/locations.ts";
+import { generateAssetsPdf } from "../lib/pdf.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { attachmentHeaders, buildCsv, buildXlsx, type Column } from "../lib/tabular.ts";
 import { assertWarrantyDates, deriveWarrantyState, warrantyDaysLeft } from "../lib/warranty.ts";
@@ -96,7 +97,7 @@ async function resolveActorCompany(
   actor: AccessContext,
   companyIdRaw: string | undefined,
   opts: { requiredForPlatform?: boolean } = {},
-): Promise<{ id: string; warrantyWarnDays: number }> {
+): Promise<{ id: string; name: string; warrantyWarnDays: number }> {
   let companyId = companyIdRaw;
   if (!companyId) {
     if (!actor.isPlatform && actor.companyId) {
@@ -616,19 +617,20 @@ export function importExportRouter(): Router {
   );
 
   /* ---------------- Asset exports ---------------- */
-  async function handleExport(req: Request, res: Parameters<Parameters<typeof ah>[0]>[1], format: "xlsx" | "csv") {
+  async function handleExport(req: Request, res: Parameters<Parameters<typeof ah>[0]>[1], format: "xlsx" | "csv" | "pdf") {
     const actor = req.actor!;
     const q = query(exportQuerySchema, req);
     const companyIdInput = q.companyId;
-    const rows = await withScopedDb(actor, async (tx) => {
+    const { rows, companyName } = await withScopedDb(actor, async (tx) => {
       const company = await resolveActorCompany(tx, actor, companyIdInput);
       const where = buildAssetWhere(actor, company.id, company, q);
-      return tx.asset.findMany({
+      const rows = await tx.asset.findMany({
         where,
         include: assetInclude,
         orderBy: { assetNumber: "asc" },
         take: 50000,
       });
+      return { rows, companyName: company.name };
     });
     const data = rows.map(exportRow);
     const safeCode = "assets";
@@ -642,6 +644,14 @@ export function importExportRouter(): Router {
           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         ),
       );
+      res.send(buffer);
+    } else if (format === "pdf") {
+      const buffer = await generateAssetsPdf({
+        companyName,
+        generatedAt: new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC",
+        rows: data,
+      });
+      res.set(attachmentHeaders(`${safeCode}-export.pdf`, "application/pdf"));
       res.send(buffer);
     } else {
       const csv = buildCsv(EXPORT_COLUMNS, data);
@@ -664,6 +674,14 @@ export function importExportRouter(): Router {
     requireFeature("import_export"),
     requirePermission("export"),
     ah(async (req, res) => handleExport(req, res, "csv")),
+  );
+
+  router.get(
+    "/assets/export.pdf",
+    requireAuth,
+    requireFeature("import_export"),
+    requirePermission("export"),
+    ah(async (req, res) => handleExport(req, res, "pdf")),
   );
 
   return router;
