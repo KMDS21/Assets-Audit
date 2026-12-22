@@ -1,6 +1,7 @@
 /* Thin routes for company reports and exports. */
 import { Router } from "express";
 import {
+  getLocationsPdf,
   getSummary,
   getSummaryPdf,
   getSummaryXlsx,
@@ -19,6 +20,8 @@ export function reportsRouter(): Router {
   router.get("/reports/summary/export.xlsx", requirePermission("reports_view", "export"), ah(getSummaryXlsx));
   router.get("/reports/summary.pdf", requirePermission("reports_view", "export"), ah(getSummaryPdf));
   router.get("/reports/summary/export.pdf", requirePermission("reports_view", "export"), ah(getSummaryPdf));
+  router.get("/reports/locations.pdf", requirePermission("reports_view", "export"), ah(getLocationsPdf));
+  router.get("/reports/locations/export.pdf", requirePermission("reports_view", "export"), ah(getLocationsPdf));
   router.get("/reports/warranty", requirePermission("reports_view"), ah(getWarranty));
 
   return router;

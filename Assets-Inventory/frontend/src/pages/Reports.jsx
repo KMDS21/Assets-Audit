@@ -89,7 +89,17 @@ export default function Reports() {
 
           <div className="grid-2">
             <section className="panel">
-              <div className="panel-head"><div><h3>By location</h3><p>Where the register sits today</p></div></div>
+              <div className="panel-head">
+                <div><h3>By location</h3><p>Where the register sits today</p></div>
+                {can("export") ? (
+                  <DownloadButton
+                    path={`/reports/locations.pdf${exportQs}`}
+                    filename="assets-by-location.pdf"
+                    label="PDF"
+                    className="btn subtle sm"
+                  />
+                ) : null}
+              </div>
               <div className="table-wrap">
                 <table className="data compact">
                   <thead><tr><th>Location</th><th>Code</th><th>Assets</th></tr></thead>

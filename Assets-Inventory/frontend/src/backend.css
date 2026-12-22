@@ -214,6 +214,30 @@
 .form-actions {
   flex-wrap: wrap;
 }
+.import-template-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.import-template-bar b {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--text);
+  font-size: 13.5px;
+}
+.import-template-bar p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
 /* Session UX: login notices and company-code prompt. */
 .login-notice {
   margin: 0 0 16px;

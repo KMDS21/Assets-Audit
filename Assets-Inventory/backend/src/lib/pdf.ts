@@ -405,6 +405,109 @@ export async function generateSummaryReportPdf(args: SummaryReportPdfInput): Pro
   return toBuffer(doc);
 }
 
+export type LocationsReportPdfRow = {
+  code: string;
+  name: string;
+  isActive?: boolean;
+  assetCount: number;
+};
+
+/** Portrait assets-by-location breakdown report. */
+export async function generateLocationsReportPdf(args: {
+  companyName: string;
+  companyCode: string;
+  generatedAt: string;
+  rows: LocationsReportPdfRow[];
+}): Promise<Buffer> {
+  const columns = [
+    { key: "code", header: "Code", width: 90 },
+    { key: "name", header: "Location", width: 273 },
+    { key: "status", header: "Status", width: 80 },
+    { key: "assetCount", header: "Assets", width: 80 },
+  ];
+  const doc = new PDFDocument({ size: "A4", layout: "portrait", margin: 36, bufferPages: true });
+  const left = 36;
+  const tableWidth = doc.page.width - left * 2;
+  const rowHeight = 17;
+  const top = 36;
+  const totalAssets = args.rows.reduce((sum, row) => sum + row.assetCount, 0);
+
+  const drawHeader = (y: number) => {
+    doc.save();
+    doc.rect(left, y, tableWidth, rowHeight).fill("#0b1f3a");
+    let x = left;
+    doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#ffffff");
+    for (const col of columns) {
+      doc.text(col.header, x + 4, y + 5, { width: col.width - 8, lineBreak: false, ellipsis: true });
+      x += col.width;
+    }
+    doc.restore();
+    return y + rowHeight;
+  };
+
+  doc.font("Helvetica-Bold").fontSize(16).fillColor("#0b1f3a").text("Assets by location", left, top);
+  doc
+    .font("Helvetica")
+    .fontSize(8.5)
+    .fillColor("#4b5f78")
+    .text(
+      `${args.companyName} (${args.companyCode}) | Generated ${args.generatedAt} | ${args.rows.length} location${args.rows.length === 1 ? "" : "s"} | ${totalAssets} asset${totalAssets === 1 ? "" : "s"}`,
+      left,
+      top + 22,
+      { width: tableWidth, lineBreak: false, ellipsis: true },
+    );
+
+  let y = drawHeader(top + 44);
+  if (!args.rows.length) {
+    doc.font("Helvetica").fontSize(9).fillColor("#4b5f78").text("No locations found.", left + 4, y + 10);
+  }
+  const bottomLimit = doc.page.height - 44;
+  args.rows.forEach((row, index) => {
+    if (y + rowHeight > bottomLimit) {
+      doc.addPage();
+      y = drawHeader(top);
+    }
+    if (index % 2 === 1) {
+      doc.save();
+      doc.rect(left, y, tableWidth, rowHeight).fill("#f2f5f9");
+      doc.restore();
+    }
+    const values: Record<string, unknown> = {
+      code: row.code,
+      name: row.name,
+      status: row.isActive === false ? "Inactive" : "Active",
+      assetCount: row.assetCount,
+    };
+    let x = left;
+    doc.font("Helvetica").fontSize(7.5).fillColor("#0b1f3a");
+    for (const col of columns) {
+      const value = values[col.key];
+      doc.text(value === null || value === undefined ? "" : String(value), x + 4, y + 5, {
+        width: col.width - 8,
+        lineBreak: false,
+        ellipsis: true,
+      });
+      x += col.width;
+    }
+    y += rowHeight;
+  });
+
+  const range = doc.bufferedPageRange();
+  for (let i = 0; i < range.count; i++) {
+    doc.switchToPage(range.start + i);
+    doc
+      .font("Helvetica")
+      .fontSize(7)
+      .fillColor("#6b7f95")
+      .text(`Page ${i + 1} of ${range.count}`, left, doc.page.height - 30, {
+        width: tableWidth,
+        align: "right",
+        lineBreak: false,
+      });
+  }
+  return toBuffer(doc);
+}
+
 export type AssetsPdfColumn = { key: string; header: string; width: number };
 
 /** Landscape asset register table for the current filter set. */

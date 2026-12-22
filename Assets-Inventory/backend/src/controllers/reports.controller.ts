@@ -2,7 +2,7 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { paginationDefaults, query } from "../lib/http.ts";
-import { generateSummaryReportPdf } from "../lib/pdf.ts";
+import { generateLocationsReportPdf, generateSummaryReportPdf } from "../lib/pdf.ts";
 import { attachmentHeaders, buildXlsx } from "../lib/tabular.ts";
 import {
   loadCompanySummaryExport,
@@ -116,6 +116,19 @@ export async function getSummaryPdf(req: Request, res: Response) {
     summary,
   });
   res.set(attachmentHeaders(`company-summary-${summary.company.code}.pdf`, "application/pdf"));
+  res.send(buffer);
+}
+
+export async function getLocationsPdf(req: Request, res: Response) {
+  const q = query(summaryQuerySchema, req);
+  const summary = await loadCompanySummaryExport(req.actor!, q.companyId);
+  const buffer = await generateLocationsReportPdf({
+    companyName: summary.company.name,
+    companyCode: summary.company.code,
+    generatedAt: summary.generatedAt,
+    rows: summary.byLocation,
+  });
+  res.set(attachmentHeaders(`assets-by-location-${summary.company.code}.pdf`, "application/pdf"));
   res.send(buffer);
 }
 
