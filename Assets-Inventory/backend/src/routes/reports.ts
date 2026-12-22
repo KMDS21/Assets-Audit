@@ -6,6 +6,7 @@ import {
   getSummaryPdf,
   getSummaryXlsx,
   getWarranty,
+  getWarrantyPdf,
 } from "../controllers/reports.controller.ts";
 import { ah } from "../lib/http.ts";
 import { requireAuth, requireFeature, requirePermission } from "../middleware/auth.ts";
@@ -23,6 +24,8 @@ export function reportsRouter(): Router {
   router.get("/reports/locations.pdf", requirePermission("reports_view", "export"), ah(getLocationsPdf));
   router.get("/reports/locations/export.pdf", requirePermission("reports_view", "export"), ah(getLocationsPdf));
   router.get("/reports/warranty", requirePermission("reports_view"), ah(getWarranty));
+  router.get("/reports/warranty.pdf", requirePermission("reports_view", "export"), ah(getWarrantyPdf));
+  router.get("/reports/warranty/export.pdf", requirePermission("reports_view", "export"), ah(getWarrantyPdf));
 
   return router;
 }

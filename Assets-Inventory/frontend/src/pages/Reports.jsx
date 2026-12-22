@@ -159,6 +159,14 @@ export default function Reports() {
             <select className="select" value={warrantyState} onChange={(e) => { setWarrantyState(e.target.value); setWarrantyPage(1); }} aria-label="Warranty state">
               {WARRANTY_STATES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
+            {can("export") ? (
+              <DownloadButton
+                path={`/reports/warranty.pdf${qs({ ...companyParam, state: warrantyState })}`}
+                filename="warranty-watch.pdf"
+                label="PDF"
+                className="btn subtle sm"
+              />
+            ) : null}
           </div>
         </div>
         {warranty.loading && !w ? <LoadingPanel label="Loading warranty report…" /> : warranty.error && !w ? <ErrorPanel error={warranty.error} onRetry={warranty.reload} /> : w ? (

@@ -2,11 +2,12 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { paginationDefaults, query } from "../lib/http.ts";
-import { generateLocationsReportPdf, generateSummaryReportPdf } from "../lib/pdf.ts";
+import { generateLocationsReportPdf, generateSummaryReportPdf, generateWarrantyReportPdf } from "../lib/pdf.ts";
 import { attachmentHeaders, buildXlsx } from "../lib/tabular.ts";
 import {
   loadCompanySummaryExport,
   loadCompanySummaryReport,
+  loadWarrantyExport,
   loadWarrantyReport,
 } from "../services/reports.service.ts";
 
@@ -146,6 +147,35 @@ export async function getWarranty(req: Request, res: Response) {
     take,
   });
   res.json(result);
+}
+
+const WARRANTY_STATE_LABELS: Record<string, string> = {
+  active: "Active",
+  expiring_soon: "Expiring soon",
+  expired: "Expired",
+  unknown: "Unknown",
+  none: "No warranty",
+};
+
+export async function getWarrantyPdf(req: Request, res: Response) {
+  const q = query(warrantyQuerySchema, req);
+  const { data, company } = await loadWarrantyExport(req.actor!, {
+    companyId: q.companyId,
+    state: q.state,
+    locationId: q.locationId,
+    q: q.q,
+  });
+  const generatedAt = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  const buffer = await generateWarrantyReportPdf({
+    companyName: company.name,
+    companyCode: company.code,
+    generatedAt,
+    warnDays: data.warnDays,
+    filterLabel: q.state ? WARRANTY_STATE_LABELS[q.state] || q.state : "All warranty states",
+    rows: data.rows,
+  });
+  res.set(attachmentHeaders(`warranty-watch-${company.code}.pdf`, "application/pdf"));
+  res.send(buffer);
 }
 
 
