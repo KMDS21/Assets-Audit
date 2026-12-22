@@ -1457,10 +1457,19 @@ table.data.compact td {
 /* ---------- login ---------- */
 
 .login-view {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
   min-height: 100vh;
   background: var(--bg);
+}
+.login-theme-toggle {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  z-index: 5;
+  border-radius: 50%;
+  box-shadow: var(--shadow-sm);
 }
 .login-art {
   position: relative;
@@ -1753,6 +1762,45 @@ table.data.compact td {
   width: auto;
   flex: 0 1 auto;
   max-width: 100%;
+}
+.filter-bar-labeled {
+  align-items: flex-end;
+  flex-wrap: nowrap;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.filter-field {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.filter-field .filter-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.filter-field .select,
+.filter-field .input {
+  width: auto;
+  max-width: 100%;
+}
+.filter-field-search {
+  flex: 1 1 220px;
+  min-width: 170px;
+}
+.filter-field-search .search-input {
+  flex: 0 0 auto;
+  width: 100%;
+}
+.filter-clear {
+  align-self: flex-end;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .filter-actions {
   display: flex;
@@ -2818,6 +2866,10 @@ table.matrix tr.changed td.perm-cell {
     align-items: flex-start;
     padding: 24px 16px 40px;
   }
+  .login-theme-toggle {
+    top: 14px;
+    right: 14px;
+  }
 }
 
 @media (max-width: 560px) {
@@ -2911,6 +2963,53 @@ table.matrix tr.changed td.perm-cell {
   }
 }
 
+/* ---------- search clear + non-destructive refresh states ---------- */
+
+.search-input.has-clear input {
+  padding-right: 36px;
+}
+.search-clear {
+  position: absolute;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.search-clear:hover,
+.search-clear:focus-visible {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.refresh-indicator {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.refresh-indicator.is-error {
+  border-color: var(--red-border, var(--border));
+  background: var(--red-soft, var(--surface-2));
+  color: var(--red-ink, var(--text));
+}
+.table-wrap.is-refreshing {
+  opacity: 0.62;
+  transition: opacity 0.15s ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -2919,5 +3018,60 @@ table.matrix tr.changed td.perm-cell {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* ---------- custom field builder ---------- */
+.field-builder {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.field-builder-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.field-builder-head b {
+  display: block;
+  color: var(--text);
+  font-size: 13px;
+}
+.field-builder-head small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11.8px;
+  line-height: 1.4;
+}
+.field-builder-row {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.field-builder-main {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 0.8fr);
+  gap: 0 12px;
+  align-items: start;
+}
+.field-builder-row .check-line {
+  min-height: 38px;
+  align-items: center;
+}
+.field-builder-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+@media (max-width: 720px) {
+  .field-builder-main {
+    grid-template-columns: 1fr;
   }
 }

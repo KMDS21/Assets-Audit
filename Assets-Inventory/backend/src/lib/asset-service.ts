@@ -7,6 +7,8 @@ import { authorizeCompany } from "./access.ts";
 import { writeAudit } from "./audit.ts";
 import { badRequest, conflict, notFound } from "./errors.ts";
 import { formatDateOnly, parseDateOnly } from "./http.ts";
+import { assertCustomFieldValuesValid, validateCustomFieldValues } from "./custom-fields.ts";
+import { findCompanyLocation } from "./locations.ts";
 import { generateAssetNumber, bumpSeriesFromLegacyNumber } from "./numbering-service.ts";
 import { randomPublicId } from "./password.ts";
 import type { Db } from "./prisma.ts";
@@ -99,9 +101,12 @@ export async function createAssetCore(
     tx.asset.count({ where: { companyId: company.id, deletedAt: null } }),
     tx.assetType.findFirst({
       where: { id: input.typeId, category: { companyId: company.id } },
-      include: { category: true },
+      include: {
+        category: true,
+        fields: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+      },
     }),
-    tx.location.findFirst({ where: { id: input.locationId, companyId: company.id } }),
+    findCompanyLocation(tx, company.id, input.locationId),
   ]);
   if (assetCount >= company.maxAssets) {
     throw conflict("This company has reached its asset limit.", "ASSET_LIMIT");
@@ -109,6 +114,12 @@ export async function createAssetCore(
   if (!type) throw badRequest("Select a valid asset type.", "ASSET_TYPE_NOT_FOUND", { field: "typeId" });
   if (!location) throw badRequest("Select a valid location.", "LOCATION_NOT_FOUND", { field: "locationId" });
   if (!location.isActive) throw badRequest("Select an active location.", "LOCATION_INACTIVE", { field: "locationId" });
+
+  const customValidation = validateCustomFieldValues(type.fields, input.customFields ?? {}, {
+    enforceRequired: true,
+  });
+  assertCustomFieldValuesValid(customValidation);
+  const customFields = customValidation.values as Prisma.InputJsonValue;
 
   // Holder resolution (existing id or name; names are reused/created on the spot)
   let holderId: string | null = null;
@@ -213,6 +224,7 @@ export async function createAssetCore(
       model: input.model ?? null,
       serialNumber: input.serialNumber ?? null,
       specifications: input.specifications ?? null,
+      customFields,
       supplier: input.supplier ?? null,
       purchaseDate,
       hasWarranty: Boolean(input.hasWarranty),

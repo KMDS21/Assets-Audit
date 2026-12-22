@@ -6,6 +6,7 @@
   "description": "AssetFlow — provider-managed multi-company asset platform (Blueprint v3 API: Express + TypeScript + Prisma + PostgreSQL)",
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "dev:host": "node scripts/dev.mjs --host",
     "dev:api": "tsx watch backend/src/server.ts",
     "dev:web": "vite --config frontend/vite.config.js",
     "start": "tsx backend/src/server.ts",
@@ -17,6 +18,7 @@
     "db:migrate": "prisma migrate deploy",
     "db:migrate:dev": "prisma migrate dev",
     "db:seed": "tsx prisma/seed.ts",
+    "db:app-role": "tsx scripts/setup-app-role.ts",
     "db:up": "docker compose up -d db",
     "test": "tsx tests/run-tests.ts"
   },

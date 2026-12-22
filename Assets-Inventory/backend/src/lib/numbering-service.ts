@@ -9,6 +9,7 @@ import {
   type NumberContext,
 } from "@assetflow/shared";
 import { badRequest } from "./errors.ts";
+import { findCompanyLocation, listCompanyLocations } from "./locations.ts";
 import type { Db } from "./prisma.ts";
 
 export type NumberingContextInput = {
@@ -104,12 +105,9 @@ async function loadNumberingParts(
   }
   let location;
   if (input.locationId) {
-    location = await tx.location.findFirst({ where: { id: input.locationId, companyId: company.id } });
+    location = await findCompanyLocation(tx, company.id, input.locationId);
   } else {
-    location = await tx.location.findFirst({
-      where: { companyId: company.id, isActive: true },
-      orderBy: { code: "asc" },
-    });
+    location = (await listCompanyLocations(tx, company.id, { activeOnly: true }))[0] ?? null;
   }
   if (!location) {
     throw badRequest("Select a location.", "NUMBERING_CONTEXT_MISSING", { field: "locationId" });
@@ -190,7 +188,7 @@ export async function generateAssetNumber(
   if (!type) {
     throw badRequest("Select a valid asset type.", "NUMBERING_CONTEXT_MISSING", { field: "typeId" });
   }
-  const location = await tx.location.findFirst({ where: { id: input.locationId, companyId: company.id } });
+  const location = await findCompanyLocation(tx, company.id, input.locationId);
   if (!location) {
     throw badRequest("Select a valid location.", "NUMBERING_CONTEXT_MISSING", { field: "locationId" });
   }

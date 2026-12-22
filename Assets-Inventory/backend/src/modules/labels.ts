@@ -1,23 +1,26 @@
 /* QR labels, label sheets, QR image and public QR landing / found-asset routes. */
 import { Router, type Request } from "express";
 import { z } from "zod";
+import { assetListQuerySchema } from "@assetflow/shared";
 import { loadConfig } from "../config/env.ts";
-import { loadActor, type AccessContext } from "../lib/access.ts";
+import { authorizeCompany, loadActor, type AccessContext } from "../lib/access.ts";
 import { loadAssetForActor, canViewAllAssets } from "../lib/asset-service.ts";
 import { badRequest, notFound, unauthorized } from "../lib/errors.ts";
 import { ah, query, uuidParam } from "../lib/http.ts";
 import { generateLabelsPdf, generateQrPng } from "../lib/pdf.ts";
 import { withScopedDb, withSystemDb } from "../lib/prisma.ts";
 import { assetInclude } from "../lib/serializers.ts";
-import { requireAuth, requirePermission, requirePlatform } from "../middleware/auth.ts";
+import { buildAssetWhere, assetOrderBy } from "../services/asset-query.service.ts";
+import { requireAuth, requireFeature, requirePermission, requirePlatform } from "../middleware/auth.ts";
 import { verifyAccessToken } from "../lib/tokens.ts";
 
 function qrUrlFor(publicId: string): string {
   return `${loadConfig().appUrl}/q/${publicId}`;
 }
 
-const labelSheetQuery = z.object({
-  ids: z.string().trim().min(1, "Provide asset ids."),
+const labelSheetQuery = assetListQuerySchema.extend({
+  ids: z.string().trim().optional(),
+  companyId: z.preprocess((v) => (v === "" ? undefined : v), z.string().uuid().optional()),
 });
 
 function parseIdList(raw: string): string[] {
@@ -44,25 +47,52 @@ export function labelsRouter(): Router {
   router.get(
     "/assets/labels.pdf",
     requireAuth,
+    requireFeature("labels"),
     requirePlatform,
     requirePermission("labels_print"),
     ah(async (req, res) => {
       const actor = req.actor!;
       const q = query(labelSheetQuery, req);
-      const ids = parseIdList(q.ids);
       const labels = await withScopedDb(actor, async (tx) => {
         const out = [];
-        for (const id of ids) {
-          const asset = await loadAssetForActor(tx, actor, uuidParam(id, "Asset"));
+        if (q.ids) {
+          const ids = parseIdList(q.ids);
+          for (const id of ids) {
+            const asset = await loadAssetForActor(tx, actor, uuidParam(id, "Asset"));
+            out.push({
+              assetNumber: asset.assetNumber,
+              companyName: asset.company.name,
+              qrUrl: qrUrlFor(asset.publicId),
+              locationName: asset.location?.name || null,
+              holderName: asset.holder?.name || null,
+              holderEmployeeNo: asset.holder?.employeeNo || null,
+            });
+          }
+          return out;
+        }
+        const companyId = q.companyId || actor.companyId;
+        if (!companyId) throw badRequest("companyId is required.", "VALIDATION_ERROR", { field: "companyId" });
+        const company = await authorizeCompany(tx, actor, companyId);
+        const where = buildAssetWhere(actor, company.id, company, q);
+        const assets = await tx.asset.findMany({
+          where,
+          include: assetInclude,
+          orderBy: assetOrderBy(q.sort, q.dir),
+          take: 5000,
+        });
+        for (const asset of assets) {
           out.push({
             assetNumber: asset.assetNumber,
             companyName: asset.company.name,
-            providerContact: asset.company.providerContact,
             qrUrl: qrUrlFor(asset.publicId),
+            locationName: asset.location?.name || null,
+            holderName: asset.holder?.name || null,
+            holderEmployeeNo: asset.holder?.employeeNo || null,
           });
         }
         return out;
       });
+      if (!labels.length) throw badRequest("No assets match the selected filters.", "VALIDATION_ERROR");
       const pdf = await generateLabelsPdf(labels);
       sendPdf(res, pdf, "asset-labels.pdf");
     }),
@@ -71,6 +101,7 @@ export function labelsRouter(): Router {
   router.get(
     "/assets/:id/label.pdf",
     requireAuth,
+    requireFeature("labels"),
     requirePlatform,
     requirePermission("labels_print"),
     ah(async (req, res) => {
@@ -81,8 +112,10 @@ export function labelsRouter(): Router {
         return {
           assetNumber: asset.assetNumber,
           companyName: asset.company.name,
-          providerContact: asset.company.providerContact,
           qrUrl: qrUrlFor(asset.publicId),
+          locationName: asset.location?.name || null,
+          holderName: asset.holder?.name || null,
+          holderEmployeeNo: asset.holder?.employeeNo || null,
         };
       });
       const pdf = await generateLabelsPdf([label]);
@@ -93,6 +126,7 @@ export function labelsRouter(): Router {
   router.get(
     "/assets/:id/qr",
     requireAuth,
+    requireFeature("labels"),
     requirePermission("assets_view"),
     ah(async (req, res) => {
       const actor = req.actor!;
@@ -114,6 +148,7 @@ export function labelsRouter(): Router {
   router.get(
     "/assets/:id/qr.png",
     requireAuth,
+    requireFeature("labels"),
     requirePermission("assets_view"),
     ah(async (req, res) => {
       const actor = req.actor!;
@@ -156,7 +191,7 @@ async function findPublicAsset(publicId: string) {
     tx.asset.findUnique({
       where: { publicId },
       include: {
-        company: { select: { id: true, name: true, providerContact: true, foundPageEnabled: true } },
+        company: { select: { id: true, name: true, foundPageEnabled: true } },
         location: { select: { id: true } },
       },
     }),
@@ -217,7 +252,6 @@ export function qrPublicRouter(): Router {
       res.json({
         status: "found",
         company: { name: asset.company.name },
-        providerContact: asset.company.providerContact,
         foundPage: true,
       });
     }),
@@ -235,7 +269,6 @@ export function qrPublicRouter(): Router {
       res.json({
         foundPage: true,
         company: { name: asset.company.name },
-        providerContact: asset.company.providerContact,
         message: "This asset belongs to the company shown above. Please contact the provider.",
       });
     }),

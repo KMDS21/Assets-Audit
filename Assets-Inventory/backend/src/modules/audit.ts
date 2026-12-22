@@ -7,7 +7,8 @@ import { badRequest } from "../lib/errors.ts";
 import { addDays, ah, paginationDefaults, parseDateOnly, query } from "../lib/http.ts";
 import { withScopedDb } from "../lib/prisma.ts";
 import { serializeAuditLog } from "../lib/serializers.ts";
-import { requireAuth, requirePermission } from "../middleware/auth.ts";
+import { multiTokenWhere } from "../services/search.service.ts";
+import { requireAuth, requireFeature, requirePermission } from "../middleware/auth.ts";
 
 const auditQuerySchema = z.object({
   companyId: z.preprocess((v) => (v === "" ? undefined : v), z.string().uuid().optional()),
@@ -24,6 +25,7 @@ const auditQuerySchema = z.object({
 export function auditRouter(): Router {
   const router = Router();
   router.use(requireAuth);
+  router.use("/audit", requireFeature("audit"));
 
   router.get(
     "/audit",
@@ -65,16 +67,15 @@ export function auditRouter(): Router {
           if (to) and.push({ createdAt: { lt: addDays(to, 1) } });
         }
         if (q.q) {
-          and.push({
-            OR: [
-              { actorName: { contains: q.q, mode: "insensitive" } },
-              { actorRole: { contains: q.q, mode: "insensitive" } },
-              { action: { contains: q.q, mode: "insensitive" } },
-              { entityType: { contains: q.q, mode: "insensitive" } },
-              { entityLabel: { contains: q.q, mode: "insensitive" } },
-              { summary: { contains: q.q, mode: "insensitive" } },
-            ],
-          });
+          const search = multiTokenWhere<Prisma.AuditLogWhereInput>(q.q, (token) => [
+            { actorName: { contains: token, mode: "insensitive" } },
+            { actorRole: { contains: token, mode: "insensitive" } },
+            { action: { contains: token, mode: "insensitive" } },
+            { entityType: { contains: token, mode: "insensitive" } },
+            { entityLabel: { contains: token, mode: "insensitive" } },
+            { summary: { contains: token, mode: "insensitive" } },
+          ]);
+          if (search) and.push(search);
         }
         const where: Prisma.AuditLogWhereInput = and.length ? { AND: and } : {};
         const [total, rows] = await Promise.all([

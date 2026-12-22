@@ -2,6 +2,7 @@
  * by asset services inside their transactions.
  */
 import { Router } from "express";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { MOVEMENT_TYPES, type MovementType } from "@assetflow/shared";
 import { authorizeCompany } from "../lib/access.ts";
@@ -10,6 +11,7 @@ import { ah, paginationDefaults, parseDateOnly, query, uuidParam } from "../lib/
 import { generateMovementPassPdf } from "../lib/pdf.ts";
 import { withScopedDb } from "../lib/prisma.ts";
 import { movementInclude, serializeMovement, type MovementFull } from "../lib/serializers.ts";
+import { multiTokenWhere } from "../services/search.service.ts";
 import { requireAuth, requirePermission } from "../middleware/auth.ts";
 
 const movementListQuery = z.object({
@@ -50,7 +52,7 @@ export function movementsRouter(): Router {
       const { page, pageSize, skip, take } = paginationDefaults(q.page, q.pageSize, 20, 200);
       const result = await withScopedDb(actor, async (tx) => {
         const company = await authorizeCompany(tx, actor, companyId);
-        const and: Record<string, unknown>[] = [{ companyId: company.id }];
+        const and: Prisma.AssetMovementWhereInput[] = [{ companyId: company.id }];
         if (q.assetId) and.push({ assetId: q.assetId });
         if (q.type) and.push({ type: q.type });
         if (q.locationId) {
@@ -72,15 +74,14 @@ export function movementsRouter(): Router {
           }
         }
         if (q.q) {
-          and.push({
-            OR: [
-              { reason: { contains: q.q, mode: "insensitive" } },
-              { asset: { assetNumber: { contains: q.q, mode: "insensitive" } } },
-              { asset: { name: { contains: q.q, mode: "insensitive" } } },
-              { fromHolder: { name: { contains: q.q, mode: "insensitive" } } },
-              { toHolder: { name: { contains: q.q, mode: "insensitive" } } },
-            ],
-          });
+          const search = multiTokenWhere<Prisma.AssetMovementWhereInput>(q.q, (token) => [
+            { reason: { contains: token, mode: "insensitive" } },
+            { asset: { assetNumber: { contains: token, mode: "insensitive" } } },
+            { asset: { name: { contains: token, mode: "insensitive" } } },
+            { fromHolder: { name: { contains: token, mode: "insensitive" } } },
+            { toHolder: { name: { contains: token, mode: "insensitive" } } },
+          ]);
+          if (search) and.push(search);
         }
         if (!actor.isPlatform && actor.locationIds) {
           // Company roles limited to certain locations only see movements touching them.
@@ -91,13 +92,13 @@ export function movementsRouter(): Router {
             ],
           });
         }
-        const where = { AND: and };
+        const where: Prisma.AssetMovementWhereInput = { AND: and };
         const [total, rows] = await Promise.all([
-          tx.assetMovement.count({ where: where as never }),
+          tx.assetMovement.count({ where }),
           tx.assetMovement.findMany({
-            where: where as never,
+            where,
             include: movementInclude,
-            orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
+            orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
             skip,
             take,
           }),

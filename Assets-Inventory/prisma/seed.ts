@@ -74,7 +74,7 @@ async function ensureSuperAdmin(tx: Db, roleId: string) {
   // otherwise a one-time temporary password forces a change at first sign-in.
   const hasEnvPassword = fromEnv.length >= 8;
   const name = process.env.SEED_SUPER_ADMIN_NAME || "Platform Super Admin";
-  const existing = await tx.user.findUnique({ where: { loginKey } });
+  const existing = await tx.user.findFirst({ where: { loginKey, deletedAt: null } });
   if (existing) {
     if (hasEnvPassword) {
       await tx.user.update({
@@ -144,26 +144,20 @@ async function ensureCompanyFeatures(tx: Db, companyId: string) {
 
 async function ensureDemoCompany(
   tx: Db,
-  args: { code: string; name: string; providerContact: string; managerId?: string | null },
+  args: { code: string; name: string; managerId?: string | null },
 ) {
-  let company = await tx.company.findFirst({ where: { code: { equals: args.code, mode: "insensitive" } } });
+  let company = await tx.company.findFirst({
+    where: { code: { equals: args.code, mode: "insensitive" }, deletedAt: null },
+  });
   if (!company) {
     company = await tx.company.create({
       data: {
         code: args.code,
         name: args.name,
-        providerContact: args.providerContact,
       },
     });
     await ensureCompanyRoles(tx, company.id);
     await ensureCompanyFeatures(tx, company.id);
-    await tx.location.createMany({
-      data: [
-        { companyId: company.id, code: "HQ", name: "Head Office", address: "Main Street" },
-        { companyId: company.id, code: "BR1", name: "Branch Office" },
-      ],
-      skipDuplicates: true,
-    });
     const it = await tx.assetCategory.create({
       data: { companyId: company.id, code: "IT", name: "IT Equipment" },
     });
@@ -178,6 +172,21 @@ async function ensureDemoCompany(
     });
     await tx.assetType.create({ data: { categoryId: furniture.id, code: "DSK", name: "Desk" } });
   }
+  // Each company owns its own location rows so codes/names can repeat across companies.
+  const locationDefs = [
+    { code: "HQ", name: "Head Office", address: "Main Street" },
+    { code: "BR1", name: "Branch Office", address: null },
+  ];
+  for (const def of locationDefs) {
+    const existing = await tx.location.findFirst({
+      where: { companyId: company.id, code: { equals: def.code, mode: "insensitive" }, deletedAt: null },
+    });
+    if (!existing) {
+      await tx.location.create({
+        data: { companyId: company.id, code: def.code, name: def.name, address: def.address },
+      });
+    }
+  }
   if (args.managerId) {
     await tx.managerAssignment.upsert({
       where: { userId_companyId: { userId: args.managerId, companyId: company.id } },
@@ -191,7 +200,7 @@ async function ensureDemoCompany(
 async function seedDemo(tx: Db, providerRoleId: string) {
   const username = (process.env.SEED_DEMO_USERNAME || "manager").trim().toLowerCase();
   const loginKey = `PLATFORM:${username}`;
-  let manager = await tx.user.findUnique({ where: { loginKey } });
+  let manager = await tx.user.findFirst({ where: { loginKey, deletedAt: null } });
   let password: string | null = null;
   if (!manager) {
     password =
@@ -216,13 +225,11 @@ async function seedDemo(tx: Db, providerRoleId: string) {
   const gtb = await ensureDemoCompany(tx, {
     code: "GTB",
     name: "GTB Holdings",
-    providerContact: "AssetFlow support · assets@assetflow.test",
     managerId: manager.id,
   });
   const beta = await ensureDemoCompany(tx, {
     code: "BETA",
     name: "Beta Foods",
-    providerContact: "AssetFlow support · assets@assetflow.test",
     managerId: manager.id,
   });
   // Make the first assignment primary for the demo manager.

@@ -4,14 +4,24 @@ import { useApp } from "../context.jsx";
 import { Icon, Modal, PageHead, Tabs, humanize } from "../ui.jsx";
 import { EmptyPanel, ErrorPanel, LoadingPanel, useApi } from "../backend-ui.jsx";
 
-function SimpleModal({ open, title, sub, onClose, onSubmit, submitLabel = "Save", children, busy, error }) {
+const COMMON_ASSET_FIELDS = ["Brand", "Model", "Serial number", "Supplier", "Purchase date", "Condition"];
+const EXTRA_FIELD_TYPES = [
+  { value: "TEXT", label: "Text" },
+  { value: "NUMBER", label: "Number" },
+  { value: "DATE", label: "Date" },
+  { value: "SELECT", label: "Dropdown" },
+  { value: "BOOLEAN", label: "Yes / No" },
+];
+
+function SimpleModal({ open, title, sub, onClose, onSubmit, submitLabel = "Save", children, busy, error, wide }) {
   return (
     <Modal
       open={open}
       onClose={onClose}
       title={title}
       sub={sub}
-      narrow
+      narrow={!wide}
+      wide={wide}
       foot={
         <>
           <button type="button" className="btn subtle" onClick={onClose}>Cancel</button>
@@ -27,118 +37,95 @@ function SimpleModal({ open, title, sub, onClose, onSubmit, submitLabel = "Save"
   );
 }
 
-function LocationsTab({ companyId, onChange }) {
+function CatalogueTab({ companyId, onChange, view = "categories" }) {
   const { toast, confirm } = useApp();
-  const list = useApi(() => api(`/companies/${companyId}/locations`), [companyId]);
+  const categories = useApi((signal) => api(`/companies/${companyId}/categories`, { signal }), [companyId]);
+  const types = useApi((signal) => api(`/companies/${companyId}/asset-types`, { signal }), [companyId]);
   const [modal, setModal] = useState(null);
-  const [form, setForm] = useState({ code: "", name: "", address: "", isActive: true });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  const open = (location) => {
-    setModal(location || { new: true });
-    setForm({ code: location?.code || "", name: location?.name || "", address: location?.address || "", isActive: location?.isActive ?? true });
-    setError("");
-  };
-
-  const submit = async (e) => {
-    e.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      if (modal?.new) {
-        await api(`/companies/${companyId}/locations`, { method: "POST", body: { code: form.code, name: form.name, address: form.address || undefined } });
-        toast("Location created");
-      } else {
-        await api(`/companies/${companyId}/locations/${modal.id}`, { method: "PATCH", body: { ...form, address: form.address || null } });
-        toast("Location updated");
-      }
-      setModal(null);
-      list.reload();
-      onChange?.();
-    } catch (err) {
-      setError(err?.message || "The location could not be saved.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async (l) => {
-    const ok = await confirm({ title: `Delete ${l.name}?`, message: "Locations still used by assets cannot be deleted.", danger: true, confirmText: "Delete" });
-    if (!ok) return;
-    try {
-      await api(`/companies/${companyId}/locations/${l.id}`, { method: "DELETE" });
-      toast("Location deleted");
-      list.reload();
-      onChange?.();
-    } catch (err) {
-      toast(err?.message || "The location could not be deleted.", "error");
-    }
-  };
-
-  return (
-    <>
-      <section className="panel">
-        <div className="panel-head">
-          <div><h3>Locations</h3><p>Every asset belongs to one company location.</p></div>
-          <button type="button" className="btn primary sm" onClick={() => open(null)}><Icon name="plus" size={15} /> Add location</button>
-        </div>
-        {list.loading ? <LoadingPanel /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
-          <div className="table-wrap">
-            <table className="data">
-              <thead><tr><th>Code</th><th>Name</th><th>Address</th><th>Status</th><th aria-label="Actions" /></tr></thead>
-              <tbody>
-                {(list.data?.items || []).map((l) => (
-                  <tr key={l.id}>
-                    <td className="mono">{l.code}</td>
-                    <td><b>{l.name}</b></td>
-                    <td>{l.address || "—"}</td>
-                    <td><span className={`pill ${l.isActive ? "green" : "gray"}`}>{l.isActive ? "Active" : "Inactive"}</span></td>
-                    <td><div className="toolbar-inline table-actions"><button type="button" className="btn sm subtle" onClick={() => open(l)}>Edit</button><button type="button" className="btn sm ghost" onClick={() => remove(l)}>Delete</button></div></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {!(list.data?.items || []).length ? <div className="empty small">No locations yet.</div> : null}
-          </div>
-        )}
-      </section>
-      <SimpleModal open={Boolean(modal)} title={modal?.new ? "Add location" : "Edit location"} onClose={() => setModal(null)} onSubmit={submit} busy={busy} error={error}>
-        <div className="form-grid two">
-          <div className="field"><label>Code *</label><input value={form.code} onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))} maxLength={20} required /></div>
-          <div className="field"><label>Name *</label><input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} maxLength={160} required /></div>
-          <div className="field full"><label>Address</label><input value={form.address} onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))} maxLength={300} /></div>
-          {!modal?.new ? <div className="field"><label>Status</label><select value={form.isActive ? "1" : "0"} onChange={(e) => setForm((f) => ({ ...f, isActive: e.target.value === "1" }))}><option value="1">Active</option><option value="0">Inactive</option></select></div> : null}
-        </div>
-      </SimpleModal>
-    </>
-  );
-}
-
-function CatalogueTab({ companyId, onChange }) {
-  const { toast, confirm } = useApp();
-  const categories = useApi(() => api(`/companies/${companyId}/categories`), [companyId]);
-  const types = useApi(() => api(`/companies/${companyId}/asset-types`), [companyId]);
-  const [modal, setModal] = useState(null);
-  const [form, setForm] = useState({ code: "", name: "", numberingPattern: "", categoryId: "" });
+  const [form, setForm] = useState({ code: "", name: "", numberingPattern: "", categoryId: "", categoryText: "" });
+  const [extraFields, setExtraFields] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   const openCategory = (c) => {
     setModal({ kind: "category", row: c });
-    setForm({ code: c?.code || "", name: c?.name || "", numberingPattern: c?.numberingPattern || "", categoryId: "" });
+    setForm({ code: c?.code || "", name: c?.name || "", numberingPattern: c?.numberingPattern || "", categoryId: "", categoryText: "" });
+    setExtraFields([]);
     setError("");
   };
   const openType = (t) => {
+    const initialCategory = t
+      ? (categories.data?.items || []).find((c) => c.id === t.categoryId)
+      : categories.data?.items?.[0];
     setModal({ kind: "type", row: t });
-    setForm({ code: t?.code || "", name: t?.name || "", numberingPattern: "", categoryId: t?.categoryId || categories.data?.items?.[0]?.id || "" });
+    setForm({
+      code: t?.code || "",
+      name: t?.name || "",
+      numberingPattern: "",
+      categoryId: t?.categoryId || initialCategory?.id || "",
+      categoryText: initialCategory?.name || "",
+    });
+    setExtraFields(
+      (t?.fields || [])
+        .filter((f) => !f.archivedAt)
+        .map((f, index) => ({
+          uid: f.id || `f${index}-${Date.now()}`,
+          id: f.id,
+          label: f.label || "",
+          fieldType: f.fieldType || "TEXT",
+          optionsText: (f.options || []).join(", "),
+          isRequired: Boolean(f.isRequired),
+        })),
+    );
     setError("");
+  };
+
+  const addExtraField = () => {
+    setExtraFields((list) => [
+      ...list,
+      {
+        uid: `new-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: null,
+        label: "",
+        fieldType: "TEXT",
+        optionsText: "",
+        isRequired: false,
+      },
+    ]);
+  };
+  const updateExtraField = (uid, patch) => {
+    setExtraFields((list) => list.map((f) => (f.uid === uid ? { ...f, ...patch } : f)));
+  };
+  const removeExtraField = (uid) => {
+    setExtraFields((list) => list.filter((f) => f.uid !== uid));
+  };
+  const moveExtraField = (uid, direction) => {
+    setExtraFields((list) => {
+      const index = list.findIndex((f) => f.uid === uid);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= list.length) return list;
+      const next = [...list];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  };
+
+  const onCategoryTextChange = (value) => {
+    const needle = value.trim().toLowerCase();
+    const match = (categories.data?.items || []).find(
+      (c) => c.name.toLowerCase() === needle || c.code.toLowerCase() === needle,
+    );
+    setForm((f) => ({ ...f, categoryText: value, categoryId: match?.id || "" }));
   };
 
   const submit = async (e) => {
     e.preventDefault();
-    setBusy(true);
     setError("");
+    if (modal.kind === "type" && !form.categoryId) {
+      setError("Choose a category from the list or type its exact name.");
+      return;
+    }
+    setBusy(true);
     try {
       if (modal.kind === "category") {
         const body = { code: form.code, name: form.name, ...(form.numberingPattern ? { numberingPattern: form.numberingPattern } : {}) };
@@ -146,8 +133,19 @@ function CatalogueTab({ companyId, onChange }) {
         else await api(`/companies/${companyId}/categories`, { method: "POST", body });
         categories.reload();
       } else {
-        if (modal.row) await api(`/companies/${companyId}/asset-types/${modal.row.id}`, { method: "PATCH", body: { categoryId: form.categoryId, code: form.code, name: form.name } });
-        else await api(`/companies/${companyId}/asset-types`, { method: "POST", body: { categoryId: form.categoryId, code: form.code, name: form.name } });
+        const fields = extraFields.map((f) => ({
+          ...(f.id ? { id: f.id } : {}),
+          label: f.label.trim(),
+          fieldType: f.fieldType,
+          options:
+            f.fieldType === "SELECT"
+              ? f.optionsText.split(",").map((s) => s.trim()).filter(Boolean)
+              : [],
+          isRequired: Boolean(f.isRequired),
+        }));
+        const body = { categoryId: form.categoryId, code: form.code, name: form.name, fields };
+        if (modal.row) await api(`/companies/${companyId}/asset-types/${modal.row.id}`, { method: "PATCH", body });
+        else await api(`/companies/${companyId}/asset-types`, { method: "POST", body });
         types.reload();
       }
       toast("Catalogue saved");
@@ -188,13 +186,13 @@ function CatalogueTab({ companyId, onChange }) {
   const typeItems = types.data?.items || [];
   return (
     <>
-      <div className="grid-2">
+      {view === "categories" ? (
         <section className="panel">
           <div className="panel-head">
             <div><h3>Categories</h3><p>Optional numbering override per category.</p></div>
             <button type="button" className="btn primary sm" onClick={() => openCategory(null)}><Icon name="plus" size={15} /> Add</button>
           </div>
-          {categories.loading ? <LoadingPanel /> : categories.error ? <ErrorPanel error={categories.error} onRetry={categories.reload} /> : (
+          {categories.loading && !categories.data ? <LoadingPanel /> : categories.error && !categories.data ? <ErrorPanel error={categories.error} onRetry={categories.reload} /> : (
             <div className="table-wrap">
               <table className="data compact">
                 <thead><tr><th>Code</th><th>Name</th><th>Pattern</th><th aria-label="Actions" /></tr></thead>
@@ -213,21 +211,24 @@ function CatalogueTab({ companyId, onChange }) {
             </div>
           )}
         </section>
+      ) : null}
+      {view === "types" ? (
         <section className="panel">
           <div className="panel-head">
             <div><h3>Asset types</h3><p>Laptop, monitor, desk — the {`{TYPE}`} token.</p></div>
             <button type="button" className="btn primary sm" onClick={() => openType(null)} disabled={!catItems.length}><Icon name="plus" size={15} /> Add</button>
           </div>
-          {types.loading ? <LoadingPanel /> : types.error ? <ErrorPanel error={types.error} onRetry={types.reload} /> : (
+          {types.loading && !types.data ? <LoadingPanel /> : types.error && !types.data ? <ErrorPanel error={types.error} onRetry={types.reload} /> : (
             <div className="table-wrap">
               <table className="data compact">
-                <thead><tr><th>Code</th><th>Name</th><th>Category</th><th aria-label="Actions" /></tr></thead>
+                <thead><tr><th>Code</th><th>Name</th><th>Category</th><th>Extra fields</th><th aria-label="Actions" /></tr></thead>
                 <tbody>
                   {typeItems.map((t) => (
                     <tr key={t.id}>
                       <td className="mono">{t.code}</td>
                       <td><b>{t.name}</b></td>
                       <td>{catItems.find((c) => c.id === t.categoryId)?.name || "—"}</td>
+                      <td>{(t.fields || []).filter((f) => !f.archivedAt).length}</td>
                       <td><div className="toolbar-inline table-actions"><button type="button" className="btn sm subtle" onClick={() => openType(t)}>Edit</button><button type="button" className="btn sm ghost" onClick={() => removeType(t)}>Delete</button></div></td>
                     </tr>
                   ))}
@@ -237,16 +238,87 @@ function CatalogueTab({ companyId, onChange }) {
             </div>
           )}
         </section>
-      </div>
-      <SimpleModal open={Boolean(modal)} title={modal?.row ? `Edit ${modal.kind}` : `Add ${modal?.kind || "entry"}`} onClose={() => setModal(null)} onSubmit={submit} busy={busy} error={error}>
+      ) : null}
+      <SimpleModal open={Boolean(modal)} wide={modal?.kind === "type"} title={modal?.row ? `Edit ${modal.kind}` : `Add ${modal?.kind || "entry"}`} onClose={() => setModal(null)} onSubmit={submit} busy={busy} error={error}>
         {modal?.kind === "type" ? (
-          <div className="field"><label>Category *</label><select value={form.categoryId} onChange={(e) => setForm((f) => ({ ...f, categoryId: e.target.value }))} required>{catItems.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
+          <>
+          <div className="field">
+            <label htmlFor="typeCategory">Category *</label>
+            <input
+              id="typeCategory"
+              list="typeCategoryOptions"
+              value={form.categoryText}
+              onChange={(e) => onCategoryTextChange(e.target.value)}
+              placeholder="Type or choose a category"
+              autoComplete="off"
+              required
+            />
+            <datalist id="typeCategoryOptions">
+              {catItems.map((c) => <option key={c.id} value={c.name}>{c.code}</option>)}
+            </datalist>
+            <small>Type the category name or code, or pick one from the list.</small>
+          </div>
+          <div className="field">
+            <label>Common fields (always included)</label>
+            <div className="chip-row">
+              {COMMON_ASSET_FIELDS.map((label) => <span key={label} className="pill gray">{label}</span>)}
+            </div>
+            <small>Every asset of this type shows these six fields. They cannot be hidden or removed.</small>
+          </div>
+          </>
         ) : null}
         <div className="form-grid two">
           <div className="field"><label>Code *</label><input value={form.code} onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))} maxLength={20} required /></div>
           <div className="field"><label>Name *</label><input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} maxLength={160} required /></div>
           {modal?.kind === "category" ? <div className="field full"><label>Numbering pattern override</label><input className="mono" value={form.numberingPattern} onChange={(e) => setForm((f) => ({ ...f, numberingPattern: e.target.value }))} maxLength={120} placeholder="Leave blank for the company pattern" /></div> : null}
         </div>
+        {modal?.kind === "type" ? (
+          <div className="field-builder">
+            <div className="field-builder-head">
+              <div>
+                <b>Extra fields</b>
+                <small>Fields shown only for this asset type (for example OS, RAM, storage). Removing a field archives it so existing values stay readable.</small>
+              </div>
+              <button type="button" className="btn subtle sm" onClick={addExtraField}><Icon name="plus" size={14} /> Add field</button>
+            </div>
+            {!extraFields.length ? <div className="empty small">No extra fields yet.</div> : null}
+            {extraFields.map((f, index) => (
+              <div className="field-builder-row" key={f.uid}>
+                <div className="field-builder-main">
+                  <div className="field">
+                    <label>Field label *</label>
+                    <input value={f.label} onChange={(e) => updateExtraField(f.uid, { label: e.target.value })} maxLength={120} placeholder="e.g. Operating system" required />
+                  </div>
+                  <div className="field">
+                    <label>Type</label>
+                    <select value={f.fieldType} onChange={(e) => updateExtraField(f.uid, { fieldType: e.target.value })}>
+                      {EXTRA_FIELD_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Required</label>
+                    <label className="check-line">
+                      <input type="checkbox" checked={Boolean(f.isRequired)} onChange={(e) => updateExtraField(f.uid, { isRequired: e.target.checked })} />
+                      <span>Required</span>
+                    </label>
+                  </div>
+                </div>
+                {f.fieldType === "SELECT" ? (
+                  <div className="field">
+                    <label>Dropdown options *</label>
+                    <input value={f.optionsText} onChange={(e) => updateExtraField(f.uid, { optionsText: e.target.value })} placeholder="Option A, Option B, Option C" />
+                    <small>Separate options with commas. Options already used by assets cannot be removed.</small>
+                  </div>
+                ) : null}
+                <div className="field-builder-actions">
+                  <button type="button" className="btn sm subtle" onClick={() => moveExtraField(f.uid, -1)} disabled={index === 0} aria-label="Move field up">↑</button>
+                  <button type="button" className="btn sm subtle" onClick={() => moveExtraField(f.uid, 1)} disabled={index === extraFields.length - 1} aria-label="Move field down">↓</button>
+                  <button type="button" className="btn sm ghost danger" onClick={() => removeExtraField(f.uid)}><Icon name="trash" size={14} /> Remove</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </SimpleModal>
     </>
   );
@@ -254,12 +326,12 @@ function CatalogueTab({ companyId, onChange }) {
 
 function SettingsTab({ companyId, onChange }) {
   const { toast } = useApp();
-  const info = useApi(() => api(`/companies/${companyId}/settings`), [companyId]);
-  const refs = useApi(async () => {
+  const info = useApi((signal) => api(`/companies/${companyId}/settings`, { signal }), [companyId]);
+  const refs = useApi(async (signal) => {
     const [categories, types, locations] = await Promise.all([
-      api(`/companies/${companyId}/categories`),
-      api(`/companies/${companyId}/asset-types`),
-      api(`/companies/${companyId}/locations`),
+      api(`/companies/${companyId}/categories`, { signal }),
+      api(`/companies/${companyId}/asset-types`, { signal }),
+      api(`/companies/${companyId}/locations`, { signal }),
     ]);
     return { categories: categories.items || [], types: types.items || [], locations: locations.items || [] };
   }, [companyId]);
@@ -314,8 +386,8 @@ function SettingsTab({ companyId, onChange }) {
     }
   };
 
-  if (info.loading) return <LoadingPanel />;
-  if (info.error) return <ErrorPanel error={info.error} onRetry={info.reload} />;
+  if (info.loading && !info.data) return <LoadingPanel />;
+  if (info.error && !info.data) return <ErrorPanel error={info.error} onRetry={info.reload} />;
   const data = refs.data || { categories: [], types: [], locations: [] };
   return (
     <div className="grid-2">
@@ -365,7 +437,7 @@ function SettingsTab({ companyId, onChange }) {
 
 function RolesTab({ companyId }) {
   const { toast } = useApp();
-  const data = useApi(() => api(`/companies/${companyId}/roles`), [companyId]);
+  const data = useApi((signal) => api(`/companies/${companyId}/roles`, { signal }), [companyId]);
   const [draft, setDraft] = useState({});
   const [busy, setBusy] = useState("");
 
@@ -376,8 +448,8 @@ function RolesTab({ companyId }) {
     setDraft(next);
   }, [data.data]);
 
-  if (data.loading) return <LoadingPanel />;
-  if (data.error) return <ErrorPanel error={data.error} onRetry={data.reload} />;
+  if (data.loading && !data.data) return <LoadingPanel />;
+  if (data.error && !data.data) return <ErrorPanel error={data.error} onRetry={data.reload} />;
   const roles = data.data?.items || [];
   const catalog = data.data?.permissionCatalog || [];
   const allowed = data.data?.allowedPermissions || {};
@@ -435,14 +507,14 @@ function RolesTab({ companyId }) {
 
 function FeaturesTab({ companyId, onChange }) {
   const { toast } = useApp();
-  const data = useApi(() => api(`/companies/${companyId}/features`), [companyId]);
+  const data = useApi((signal) => api(`/companies/${companyId}/features`, { signal }), [companyId]);
   const [enabled, setEnabled] = useState({});
   useEffect(() => {
     if (data.data?.items) setEnabled(Object.fromEntries(data.data.items.map((f) => [f.key, f.enabled])));
   }, [data.data]);
 
-  if (data.loading) return <LoadingPanel />;
-  if (data.error) return <ErrorPanel error={data.error} onRetry={data.reload} />;
+  if (data.loading && !data.data) return <LoadingPanel />;
+  if (data.error && !data.data) return <ErrorPanel error={data.error} onRetry={data.reload} />;
   const items = data.data?.items || [];
 
   const save = async () => {
@@ -477,7 +549,7 @@ function FeaturesTab({ companyId, onChange }) {
 export default function Setup() {
   const { activeCompany, can, refresh } = useApp();
   const companyId = activeCompany?.id || "";
-  const [tab, setTab] = useState("locations");
+  const [tab, setTab] = useState("categories");
 
   if (!companyId) return (<><PageHead title="Set-up" /><div className="panel"><EmptyPanel title="No company selected" /></div></>);
   if (!can("settings_manage", "locations_manage", "categories_manage", "roles_manage")) {
@@ -486,20 +558,20 @@ export default function Setup() {
 
   return (
     <>
-      <PageHead title="Set-up" sub={`${activeCompany.name} · locations, catalogue, numbering, roles and features`} />
+      <PageHead title="Set-up" sub={`${activeCompany.name} · catalogue, numbering, roles and features`} />
       <Tabs
         active={tab}
         onChange={setTab}
         tabs={[
-          { key: "locations", label: "Locations" },
-          { key: "catalogue", label: "Catalogue" },
+          { key: "categories", label: "Categories" },
+          { key: "types", label: "Asset types" },
           { key: "settings", label: "Numbering & settings" },
           { key: "roles", label: "Roles" },
           { key: "features", label: "Features" },
         ]}
       />
-      {tab === "locations" ? <LocationsTab companyId={companyId} onChange={refresh} /> : null}
-      {tab === "catalogue" ? <CatalogueTab companyId={companyId} onChange={refresh} /> : null}
+      {tab === "categories" ? <CatalogueTab companyId={companyId} view="categories" onChange={refresh} /> : null}
+      {tab === "types" ? <CatalogueTab companyId={companyId} view="types" onChange={refresh} /> : null}
       {tab === "settings" ? <SettingsTab companyId={companyId} onChange={refresh} /> : null}
       {tab === "roles" ? <RolesTab companyId={companyId} /> : null}
       {tab === "features" ? <FeaturesTab companyId={companyId} onChange={refresh} /> : null}

@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, Modal, PageHead, fmtDateTime, humanize } from "../ui.jsx";
-import { DownloadButton, EmptyPanel, ErrorPanel, LoadingPanel, MovementPill, Pager, useApi } from "../backend-ui.jsx";
+import { DownloadButton, EmptyPanel, ErrorPanel, LoadingPanel, MovementPill, Pager, RefreshIndicator, SearchClear, useApi, useDebouncedValue } from "../backend-ui.jsx";
 
 const MOVEMENT_TYPES = ["REGISTERED", "LOCATION_TRANSFER", "ASSIGNED", "UNASSIGNED"];
 
 function MovementDetail({ id, onClose }) {
   const { navigate, activeCompany, isPlatform } = useApp();
-  const detail = useApi(() => api(`/movements/${id}`), [id]);
+  const detail = useApi((signal) => api(`/movements/${id}`, { signal }), [id]);
   const m = detail.data;
   return (
     <Modal
@@ -25,7 +25,7 @@ function MovementDetail({ id, onClose }) {
         </>
       }
     >
-      {detail.loading && !m ? <LoadingPanel label="Loading movement…" /> : detail.error ? <ErrorPanel error={detail.error} onRetry={detail.reload} /> : m ? (
+      {detail.loading && !m ? <LoadingPanel label="Loading movement…" /> : detail.error && !m ? <ErrorPanel error={detail.error} onRetry={detail.reload} /> : m ? (
         <div className="form-stack">
           <div className="detail-grid two">
             <div className="detail-item"><small>Type</small><b><MovementPill value={m.type} label={m.typeLabel} /></b></div>
@@ -69,9 +69,13 @@ export default function Movements() {
     setPage(1);
   }, [companyId]);
 
+  const debouncedQ = useDebouncedValue(filters.q, 300);
   const list = useApi(
-    () => (companyId ? api(`/companies/${companyId}/movements${qs({ ...filters, page, pageSize: 20 })}`) : Promise.resolve({ items: [], total: 0, totalPages: 1 })),
-    [companyId, filters.q, filters.type, filters.from, filters.to, page],
+    (signal) =>
+      companyId
+        ? api(`/companies/${companyId}/movements${qs({ ...filters, q: debouncedQ, page, pageSize: 20 })}`, { signal })
+        : Promise.resolve({ items: [], total: 0, totalPages: 1 }),
+    [companyId, debouncedQ, filters.type, filters.from, filters.to, page],
   );
 
   if (!companyId) {
@@ -86,6 +90,7 @@ export default function Movements() {
   const items = list.data?.items || [];
   const total = list.data?.total || 0;
   const pages = list.data?.totalPages || 1;
+  const hasListData = Boolean(list.data);
   const set = (key) => (e) => {
     setFilters((f) => ({ ...f, [key]: e.target.value }));
     setPage(1);
@@ -99,17 +104,39 @@ export default function Movements() {
       />
 
       <section className="panel filter-panel">
-        <div className="filter-bar">
-          <label className="search-input grow">
-            <span><Icon name="search" size={15} /></span>
-            <input value={filters.q} onChange={set("q")} placeholder="Search asset, holder or reason" aria-label="Search movements" />
-          </label>
-          <select className="select" value={filters.type} onChange={set("type")} aria-label="Movement type">
-            <option value="">All types</option>
-            {MOVEMENT_TYPES.map((t) => <option key={t} value={t}>{humanize(t)}</option>)}
-          </select>
-          <input type="date" className="input" value={filters.from} onChange={set("from")} aria-label="From date" />
-          <input type="date" className="input" value={filters.to} onChange={set("to")} aria-label="To date" />
+        <div className="filter-bar filter-bar-labeled">
+          <div className="filter-field filter-field-search">
+            <span className="filter-label">Search</span>
+            <label className={`search-input ${filters.q ? "has-clear" : ""}`}>
+              <span><Icon name="search" size={15} /></span>
+              <input value={filters.q} onChange={set("q")} placeholder="Search asset, holder or reason" aria-label="Search movements" />
+              <SearchClear value={filters.q} onClear={() => { setFilters((f) => ({ ...f, q: "" })); setPage(1); }} />
+            </label>
+          </div>
+          <div className="filter-field">
+            <span className="filter-label">Movement type</span>
+            <select className="select" value={filters.type} onChange={set("type")} aria-label="Movement type">
+              <option value="">All types</option>
+              {MOVEMENT_TYPES.map((t) => <option key={t} value={t}>{humanize(t)}</option>)}
+            </select>
+          </div>
+          <div className="filter-field">
+            <span className="filter-label">Start date</span>
+            <input type="date" className="input" value={filters.from} max={filters.to || undefined} onChange={set("from")} aria-label="Start date" />
+          </div>
+          <div className="filter-field">
+            <span className="filter-label">End date</span>
+            <input type="date" className="input" value={filters.to} min={filters.from || undefined} onChange={set("to")} aria-label="End date" />
+          </div>
+          {filters.q || filters.type || filters.from || filters.to ? (
+            <button
+              type="button"
+              className="btn sm subtle filter-clear"
+              onClick={() => { setFilters({ q: "", type: "", from: "", to: "" }); setPage(1); }}
+            >
+              Clear filters
+            </button>
+          ) : null}
         </div>
       </section>
 
@@ -120,9 +147,10 @@ export default function Movements() {
             <p>{total} movement{total === 1 ? "" : "s"} · newest first</p>
           </div>
         </div>
-        {list.loading ? <LoadingPanel label="Loading movements…" /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+        {list.loading && !hasListData ? <LoadingPanel label="Loading movements…" /> : list.error && !hasListData ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
           <>
-            <div className="table-wrap">
+            <RefreshIndicator loading={list.loading} error={list.error} onRetry={list.reload} />
+            <div className={`table-wrap ${list.loading ? "is-refreshing" : ""}`}>
               <table className="data">
                 <thead>
                   <tr>
@@ -144,8 +172,18 @@ export default function Movements() {
                         <div className="muted tiny">{m.asset?.name || ""}</div>
                       </td>
                       <td><MovementPill value={m.type} label={m.typeLabel} /></td>
-                      <td>{m.fromLocation?.name || "—"} <span className="muted">→</span> {m.toLocation?.name || "—"}</td>
-                      <td>{m.fromHolder?.name || "—"} <span className="muted">→</span> {m.toHolder?.name || "—"}</td>
+                      <td>
+                        <div className="small">{m.fromLocation?.name || m.toLocation?.name || "—"}</div>
+                        {m.fromLocation && m.toLocation && m.fromLocation.name !== m.toLocation.name ? (
+                          <div className="muted tiny">{m.toLocation.name}</div>
+                        ) : null}
+                      </td>
+                      <td>
+                        <div className="small">{m.fromHolder?.name || m.toHolder?.name || "—"}</div>
+                        {m.fromHolder && m.toHolder && m.fromHolder.name !== m.toHolder.name ? (
+                          <div className="muted tiny">{m.toHolder.name}</div>
+                        ) : null}
+                      </td>
                       <td>{m.reason || <span className="muted">—</span>}</td>
                       <td>{m.performedBy?.name || "—"}</td>
                     </tr>

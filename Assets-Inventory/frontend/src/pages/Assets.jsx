@@ -12,16 +12,36 @@ import {
   MovementPill,
   Pager,
   QrModal,
+  RefreshIndicator,
+  SearchClear,
   WarrantyPill,
   useApi,
+  useDebouncedValue,
 } from "../backend-ui.jsx";
 
 const CONDITIONS = ["NEW", "GOOD", "FAIR", "POOR", "DAMAGED"];
-const STATUSES = ["IN_USE", "IN_STORE", "DISPOSED", "LOST"];
+const EMPTY_REFS = { locations: [], categories: [], types: [], holders: [] };
+
+function hasCustomValue(value) {
+  return !(value === undefined || value === null || (typeof value === "string" && value.trim() === ""));
+}
+
+function formatCustomValue(field, value) {
+  if (!hasCustomValue(value)) return "-";
+  if (field.fieldType === "BOOLEAN") {
+    if (typeof value === "boolean") return value ? "Yes" : "No";
+    const normalized = String(value).trim().toLowerCase();
+    if (["true", "yes", "1", "y", "on"].includes(normalized)) return "Yes";
+    if (["false", "no", "0", "n", "off"].includes(normalized)) return "No";
+  }
+  if (field.fieldType === "DATE") return fmtDate(value);
+  return String(value);
+}
 
 function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
   const { activeCompany, toast } = useApp();
   const [form, setForm] = useState({});
+  const [customFields, setCustomFields] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const editing = Boolean(asset?.id);
@@ -30,13 +50,16 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
     if (!open) return;
     setError("");
     if (asset) {
+      const initialCustom = {};
+      for (const [key, value] of Object.entries(asset.customFields || {})) {
+        initialCustom[key] = typeof value === "boolean" ? value : value ?? "";
+      }
+      setCustomFields(initialCustom);
       setForm({
         name: asset.name || "",
         typeId: asset.typeId || "",
         locationId: asset.locationId || "",
-        holderName: "",
-        holderEmployeeNo: "",
-        holderDepartment: "",
+        holderId: "",
         brand: asset.brand || "",
         model: asset.model || "",
         serialNumber: asset.serialNumber || "",
@@ -52,13 +75,12 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
         notes: asset.notes || "",
       });
     } else {
+      setCustomFields({});
       setForm({
         name: "",
         typeId: refs.types[0]?.id || "",
         locationId: refs.locations.find((l) => l.isActive)?.id || refs.locations[0]?.id || "",
-        holderName: "",
-        holderEmployeeNo: "",
-        holderDepartment: "",
+        holderId: "",
         brand: "",
         model: "",
         serialNumber: "",
@@ -78,6 +100,16 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   const setBool = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.checked }));
+  const setCustomValue = (fieldId, value) => setCustomFields((prev) => ({ ...prev, [fieldId]: value }));
+  const selectedType =
+    refs.types.find((t) => t.id === form.typeId) ||
+    (form.typeId && asset?.type?.id === form.typeId ? asset.type : null);
+  const extraFields = (selectedType?.fields || []).filter((f) => !f.archivedAt);
+  const onTypeChange = (e) => {
+    const nextTypeId = e.target.value;
+    if (nextTypeId !== form.typeId) setCustomFields({});
+    setForm((f) => ({ ...f, typeId: nextTypeId }));
+  };
 
   const submit = async (e) => {
     e.preventDefault();
@@ -85,10 +117,21 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
     setError("");
     try {
       let saved = null;
+      const customPayload = {};
+      for (const field of extraFields) {
+        const raw = customFields[field.id];
+        customPayload[field.id] =
+          field.fieldType === "BOOLEAN"
+            ? Boolean(raw)
+            : raw === undefined || raw === null
+              ? ""
+              : String(raw);
+      }
       const common = {
         name: form.name,
         typeId: form.typeId,
         locationId: form.locationId,
+        customFields: customPayload,
         brand: form.brand || undefined,
         model: form.model || undefined,
         serialNumber: form.serialNumber || undefined,
@@ -121,13 +164,7 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
                 warrantyNotes: form.warrantyNotes || undefined,
               }
             : {}),
-          ...(form.holderName
-            ? {
-                holderName: form.holderName,
-                holderEmployeeNo: form.holderEmployeeNo || undefined,
-                holderDepartment: form.holderDepartment || undefined,
-              }
-            : {}),
+          ...(form.holderId ? { holderId: form.holderId } : {}),
           conditionNote: form.conditionNote || undefined,
         };
         const created = await api(`/companies/${activeCompany.id}/assets`, { method: "POST", body });
@@ -165,7 +202,7 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
           </div>
           <div className="field">
             <label htmlFor="assetType">Type *</label>
-            <select id="assetType" value={form.typeId || ""} onChange={set("typeId")} required>
+            <select id="assetType" value={form.typeId || ""} onChange={onTypeChange} required>
               <option value="">Select type…</option>
               {refs.types.map((t) => {
                 const cat = refs.categories.find((c) => c.id === t.categoryId);
@@ -181,20 +218,20 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
             </select>
           </div>
           {!editing ? (
-            <>
-              <div className="field">
-                <label htmlFor="holderName">Holder name</label>
-                <input id="holderName" value={form.holderName || ""} onChange={set("holderName")} maxLength={160} placeholder="Optional — leave blank for In store" />
-              </div>
-              <div className="field">
-                <label htmlFor="holderEmp">Employee number</label>
-                <input id="holderEmp" value={form.holderEmployeeNo || ""} onChange={set("holderEmployeeNo")} maxLength={60} />
-              </div>
-              <div className="field">
-                <label htmlFor="holderDept">Department</label>
-                <input id="holderDept" value={form.holderDepartment || ""} onChange={set("holderDepartment")} maxLength={120} />
-              </div>
-            </>
+            <div className="field full">
+              <label htmlFor="holderId">Holder</label>
+              <select id="holderId" value={form.holderId || ""} onChange={set("holderId")}>
+                <option value="">Unassigned (In store)</option>
+                {refs.holders.filter((h) => h.isActive).map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                    {h.employeeNo ? ` (${h.employeeNo})` : ""}
+                    {h.department ? ` - ${h.department}` : ""}
+                  </option>
+                ))}
+              </select>
+              <small>Holders added on the Holders page appear here. Leave blank for In store.</small>
+            </div>
           ) : null}
           <div className="field">
             <label htmlFor="assetBrand">Brand</label>
@@ -222,6 +259,48 @@ function AssetFormModal({ open, asset, refs, onClose, onSaved }) {
               {CONDITIONS.map((c) => <option key={c} value={c}>{humanize(c)}</option>)}
             </select>
           </div>
+          {extraFields.length ? (
+            <div className="field full">
+              <div className="section-head"><h3>{selectedType?.name || "Type"} fields</h3><span className="muted small">Configured in Set-up</span></div>
+              <div className="form-grid two">
+                {extraFields.map((field) => (
+                  <div className="field" key={field.id}>
+                    <label htmlFor={`custom-${field.id}`}>{field.label}{field.isRequired ? " *" : ""}</label>
+                    {field.fieldType === "BOOLEAN" ? (
+                      <label className="check-line">
+                        <input
+                          id={`custom-${field.id}`}
+                          type="checkbox"
+                          checked={Boolean(customFields[field.id])}
+                          onChange={(e) => setCustomValue(field.id, e.target.checked)}
+                        />
+                        <span>{Boolean(customFields[field.id]) ? "Yes" : "No"}</span>
+                      </label>
+                    ) : field.fieldType === "SELECT" ? (
+                      <select
+                        id={`custom-${field.id}`}
+                        value={customFields[field.id] ?? ""}
+                        onChange={(e) => setCustomValue(field.id, e.target.value)}
+                        required={field.isRequired}
+                      >
+                        <option value="">Select...</option>
+                        {(field.options || []).map((option) => <option key={option} value={option}>{option}</option>)}
+                      </select>
+                    ) : (
+                      <input
+                        id={`custom-${field.id}`}
+                        type={field.fieldType === "NUMBER" ? "number" : field.fieldType === "DATE" ? "date" : "text"}
+                        step={field.fieldType === "NUMBER" ? "any" : undefined}
+                        value={customFields[field.id] ?? ""}
+                        onChange={(e) => setCustomValue(field.id, e.target.value)}
+                        required={field.isRequired}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
           <div className="field full">
             <label htmlFor="assetNotes">Notes</label>
             <textarea id="assetNotes" rows={2} value={form.notes || ""} onChange={set("notes")} maxLength={1000} />
@@ -583,20 +662,31 @@ function ConditionModal({ asset, onClose, onSaved }) {
   );
 }
 
-function AssetDetailModal({ id, refs, onClose, onChanged }) {
-  const { can, isPlatform, toast, confirm, refresh } = useApp();
+function AssetDetailModal({ id, refs, onRefsChanged, onClose, onChanged }) {
+  const { can, isPlatform, hasFeature, toast, confirm, refresh } = useApp();
+  const labelsEnabled = hasFeature("labels");
   const [tab, setTab] = useState("details");
   const [modal, setModal] = useState("");
   const [qrOpen, setQrOpen] = useState(false);
-  const detail = useApi(() => api(`/assets/${id}`), [id]);
-  const assignments = useApi(() => api(`/assets/${id}/assignments`), [id]);
-  const movements = useApi(() => api(`/assets/${id}/movements`), [id]);
+  const historyActive = tab === "history";
+  const detail = useApi((signal) => api(`/assets/${id}`, { signal }), [id]);
+  // History data is only needed when the History/assignment panels are opened.
+  const assignments = useApi(
+    (signal) => (historyActive ? api(`/assets/${id}/assignments`, { signal }) : Promise.resolve(null)),
+    [id, historyActive],
+  );
+  const movements = useApi(
+    (signal) => (historyActive ? api(`/assets/${id}/movements`, { signal }) : Promise.resolve(null)),
+    [id, historyActive],
+  );
   const asset = detail.data;
 
   const reloadAll = () => {
     detail.reload();
-    assignments.reload();
-    movements.reload();
+    if (historyActive) {
+      assignments.reload();
+      movements.reload();
+    }
     onChanged?.();
     refresh();
   };
@@ -650,8 +740,9 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
         </>
       }
     >
-      {detail.loading && !asset ? <LoadingPanel label="Loading asset…" /> : detail.error ? <ErrorPanel error={detail.error} onRetry={detail.reload} /> : asset ? (
+      {detail.loading && !asset ? <LoadingPanel label="Loading asset…" /> : detail.error && !asset ? <ErrorPanel error={detail.error} onRetry={detail.reload} /> : asset ? (
         <div className="form-stack">
+          <RefreshIndicator loading={detail.loading} error={detail.error} onRetry={detail.reload} />
           <div className="detail-action-bar">
             <div className="chip-row">
               <ConditionPill value={asset.condition} label={asset.conditionLabel} />
@@ -659,8 +750,10 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
               <span className="pill gray">{asset.location?.name || "—"}</span>
             </div>
             <div className="toolbar-inline">
-              <button type="button" className="btn sm subtle" onClick={() => setQrOpen(true)}><Icon name="tag" size={14} /> QR</button>
-              {isPlatform && can("labels_print") ? (
+              {labelsEnabled ? (
+                <button type="button" className="btn sm subtle" onClick={() => setQrOpen(true)}><Icon name="tag" size={14} /> QR</button>
+              ) : null}
+              {labelsEnabled && isPlatform && can("labels_print") ? (
                 <DownloadButton path={`/assets/${asset.id}/label.pdf`} filename={`label-${asset.assetNumber}.pdf`} label="Label PDF" className="btn sm subtle" />
               ) : null}
               {isPlatform && can("assets_manage") ? <button type="button" className="btn sm subtle" onClick={() => setModal("edit")}><Icon name="edit" size={14} /> Edit</button> : null}
@@ -673,7 +766,13 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
             onChange={setTab}
             tabs={[
               { key: "details", label: "Details" },
-              { key: "history", label: "History", count: (assignments.data?.items?.length || 0) + (movements.data?.items?.length || 0) },
+              {
+                key: "history",
+                label: "History",
+                count: assignments.data || movements.data
+                  ? (assignments.data?.items?.length || 0) + (movements.data?.items?.length || 0)
+                  : undefined,
+              },
               { key: "condition", label: "Condition", count: asset.conditionLogs?.length || 0 },
             ]}
           />
@@ -682,7 +781,6 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
             <>
               <div className="detail-grid three">
                 <div className="detail-item"><small>Asset number</small><b className="mono">{asset.assetNumber}</b></div>
-                <div className="detail-item"><small>Public ID</small><b className="mono tiny">{asset.publicId}</b></div>
                 <div className="detail-item"><small>Location</small><b>{asset.location?.name || "—"}</b></div>
                 <div className="detail-item"><small>Holder</small><b>{asset.holder?.name || "—"}</b></div>
                 <div className="detail-item"><small>Holder employee no</small><b>{asset.holder?.employeeNo || "—"}</b></div>
@@ -695,7 +793,15 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
                 <div className="detail-item"><small>Warranty</small><b>{asset.hasWarranty ? `${fmtDate(asset.warrantyStart)} → ${fmtDate(asset.warrantyEnd)}` : "None"}</b></div>
                 <div className="detail-item"><small>Registered</small><b>{fmtDateTime(asset.createdAt)}</b></div>
                 <div className="detail-item"><small>Last updated</small><b>{fmtDateTime(asset.updatedAt)}</b></div>
-                <div className="detail-item"><small>Notes</small><b>{asset.notes || "—"}</b></div>
+                <div className="detail-item"><small>Notes</small><b>{asset.notes || "-"}</b></div>
+                {(asset.type?.fields || [])
+                  .filter((field) => !field.archivedAt || hasCustomValue((asset.customFields || {})[field.id]))
+                  .map((field) => (
+                    <div className="detail-item" key={field.id}>
+                      <small>{field.label}{field.archivedAt ? " (archived)" : ""}</small>
+                      <b>{formatCustomValue(field, (asset.customFields || {})[field.id])}</b>
+                    </div>
+                  ))}
               </div>
 
               {isPlatform ? (
@@ -732,7 +838,7 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
             <div className="grid-2">
               <section className="panel">
                 <div className="panel-head"><div><h3>Holder history</h3><p>Assignment periods</p></div></div>
-                {assignments.loading ? <LoadingPanel label="Loading assignments…" /> : (
+                {assignments.loading && !assignments.data ? <LoadingPanel label="Loading assignments…" /> : assignments.error && !assignments.data ? <ErrorPanel error={assignments.error} onRetry={assignments.reload} /> : (
                   <div className="table-wrap">
                     <table className="data compact">
                       <thead><tr><th>Holder</th><th>Assigned</th><th>Released</th><th>Condition out</th></tr></thead>
@@ -753,7 +859,7 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
               </section>
               <section className="panel">
                 <div className="panel-head"><div><h3>Movement ledger</h3><p>Append-only history</p></div></div>
-                {movements.loading ? <LoadingPanel label="Loading movements…" /> : (
+                {movements.loading && !movements.data ? <LoadingPanel label="Loading movements…" /> : movements.error && !movements.data ? <ErrorPanel error={movements.error} onRetry={movements.reload} /> : (
                   <div className="table-wrap">
                     <table className="data compact">
                       <thead><tr><th>Type</th><th>Route</th><th>When</th></tr></thead>
@@ -762,8 +868,15 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
                           <tr key={m.id}>
                             <td><MovementPill value={m.type} label={m.typeLabel} /></td>
                             <td>
-                              <div className="small">{m.fromLocation?.name || "—"} → {m.toLocation?.name || "—"}</div>
-                              {m.toHolder?.name || m.fromHolder?.name ? <div className="muted tiny">{m.fromHolder?.name || "—"} → {m.toHolder?.name || "—"}</div> : null}
+                              <div className="small">{m.fromLocation?.name || m.toLocation?.name || "—"}</div>
+                              {m.fromLocation && m.toLocation && m.fromLocation.name !== m.toLocation.name ? (
+                                <div className="muted tiny">{m.toLocation.name}</div>
+                              ) : null}
+                              {m.toHolder?.name || m.fromHolder?.name ? (
+                                <div className="muted tiny">
+                                  {[m.fromHolder?.name, m.toHolder?.name].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(" / ")}
+                                </div>
+                              ) : null}
                               {m.reason ? <div className="muted tiny">{m.reason}</div> : null}
                             </td>
                             <td>{fmtDateTime(m.occurredAt)}</td>
@@ -803,7 +916,17 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
 
           <QrModal open={qrOpen} asset={asset} onClose={() => setQrOpen(false)} />
           {modal === "edit" ? <AssetFormModal open asset={asset} refs={refs} onClose={() => setModal("")} onSaved={reloadAll} /> : null}
-          {modal === "holder" ? <HolderModal asset={asset} holders={refs.holders} onClose={() => setModal("")} onSaved={reloadAll} /> : null}
+          {modal === "holder" ? (
+            <HolderModal
+              asset={asset}
+              holders={refs.holders}
+              onClose={() => setModal("")}
+              onSaved={() => {
+                reloadAll();
+                onRefsChanged?.();
+              }}
+            />
+          ) : null}
           {modal === "removeHolder" ? <RemoveHolderModal asset={asset} onClose={() => setModal("")} onSaved={reloadAll} /> : null}
           {modal === "transfer" ? <TransferModal asset={asset} locations={refs.locations} onClose={() => setModal("")} onSaved={reloadAll} /> : null}
           {modal === "warranty" ? <WarrantyModal asset={asset} onClose={() => setModal("")} onSaved={reloadAll} /> : null}
@@ -815,17 +938,19 @@ function AssetDetailModal({ id, refs, onClose, onChanged }) {
 }
 
 export default function Assets() {
-  const { activeCompany, can, isPlatform, params, version, refresh, navigate } = useApp();
+  const { activeCompany, can, isPlatform, hasFeature, params, refresh, navigate } = useApp();
+  const labelsEnabled = hasFeature("labels");
+  const importExportEnabled = hasFeature("import_export");
   const companyId = activeCompany?.id || "";
   const [q, setQ] = useState(params.q || "");
-  const [status, setStatus] = useState("");
-  const [condition, setCondition] = useState("");
+  const [assignment, setAssignment] = useState("");
   const [warranty, setWarranty] = useState("");
   const [locationId, setLocationId] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState(() => new Set());
   const [detailId, setDetailId] = useState(params.asset || "");
   const [createOpen, setCreateOpen] = useState(false);
+  const debouncedQ = useDebouncedValue(q, 300);
 
   useEffect(() => {
     if (params.q !== undefined) {
@@ -835,12 +960,17 @@ export default function Assets() {
     if (params.asset) setDetailId(params.asset);
   }, [params.q, params.asset]);
 
-  const filters = { q, status, condition, warranty, locationId };
+  const filters = { q: debouncedQ, assignment, warranty, locationId };
   const list = useApi(
-    () => (companyId ? api(`/companies/${companyId}/assets${qs({ ...filters, page, pageSize: 20 })}`) : Promise.resolve({ items: [], total: 0, page: 1, totalPages: 1 })),
-    [companyId, q, status, condition, warranty, locationId, page, version],
+    (signal) =>
+      companyId
+        ? api(`/companies/${companyId}/assets${qs({ ...filters, page, pageSize: 20 })}`, { signal })
+        : Promise.resolve({ items: [], total: 0, page: 1, totalPages: 1 }),
+    [companyId, debouncedQ, assignment, warranty, locationId, page],
   );
 
+  // Reference data is loaded once per company and only refreshed after mutations
+  // that can change locations, categories, types or holders.
   const refs = useApi(
     async () => {
       if (!companyId || !isPlatform) return { locations: [], categories: [], types: [], holders: [] };
@@ -857,13 +987,14 @@ export default function Assets() {
         holders: holders.items || [],
       };
     },
-    [companyId, isPlatform, version],
+    [companyId, isPlatform],
   );
 
   const items = list.data?.items || [];
+  const hasListData = Boolean(list.data);
   const total = list.data?.total || 0;
   const pages = list.data?.totalPages || 1;
-  const refData = refs.data || { locations: [], categories: [], types: [], holders: [] };
+  const refData = refs.data || EMPTY_REFS;
 
   const toggleSelect = (id) => {
     setSelected((prev) => {
@@ -877,11 +1008,11 @@ export default function Assets() {
   const exportQs = qs({
     ...(isPlatform ? { companyId } : {}),
     q,
-    status,
-    condition,
+    assignment,
     warranty,
     locationId,
   });
+  const hasAssetFilters = Boolean(q.trim() || assignment || warranty || locationId);
 
   if (!companyId) {
     return (
@@ -898,13 +1029,13 @@ export default function Assets() {
         title="Assets"
         sub={isPlatform ? `Register for ${activeCompany.name} · ${activeCompany.code}` : `Showing ${activeCompany.name} only`}
       >
-        {can("export") ? (
+        {importExportEnabled && can("export") ? (
           <>
             <DownloadButton path={`/assets/export.xlsx${exportQs}`} filename="assets-export.xlsx" label="Export XLSX" className="btn subtle" />
-            <DownloadButton path={`/assets/export.csv${exportQs}`} filename="assets-export.csv" label="CSV" className="btn subtle" icon={null} />
+            <DownloadButton path={`/assets/export.pdf${exportQs}`} filename="assets-export.pdf" label="Download PDF" className="btn subtle" />
           </>
         ) : null}
-        {isPlatform && can("import") ? (
+        {importExportEnabled && isPlatform && can("import") ? (
           <button type="button" className="btn subtle" onClick={() => navigate("import")}>Import</button>
         ) : null}
         {isPlatform && can("assets_manage") ? (
@@ -914,17 +1045,15 @@ export default function Assets() {
 
       <section className="panel filter-panel">
         <div className="filter-bar">
-          <label className="search-input grow">
+          <label className={`search-input grow ${q ? "has-clear" : ""}`}>
             <span><Icon name="search" size={15} /></span>
             <input value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Search asset number, name, serial or holder" aria-label="Search assets" />
+            <SearchClear value={q} onClear={() => { setQ(""); setPage(1); }} />
           </label>
-          <select className="select" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} aria-label="Status">
-            <option value="">All statuses</option>
-            {STATUSES.map((s) => <option key={s} value={s}>{humanize(s)}</option>)}
-          </select>
-          <select className="select" value={condition} onChange={(e) => { setCondition(e.target.value); setPage(1); }} aria-label="Condition">
-            <option value="">All conditions</option>
-            {CONDITIONS.map((c) => <option key={c} value={c}>{humanize(c)}</option>)}
+          <select className="select" value={assignment} onChange={(e) => { setAssignment(e.target.value); setPage(1); }} aria-label="Assignment">
+            <option value="">All assignments</option>
+            <option value="assigned">Assigned</option>
+            <option value="unassigned">Unassigned</option>
           </select>
           <select className="select" value={warranty} onChange={(e) => { setWarranty(e.target.value); setPage(1); }} aria-label="Warranty">
             <option value="">All warranty states</option>
@@ -950,18 +1079,28 @@ export default function Assets() {
             <p>{total} asset{total === 1 ? "" : "s"} · {selected.size} selected</p>
           </div>
           <div className="toolbar-inline">
-            {isPlatform && can("labels_print") && selected.size ? (
+            {labelsEnabled && isPlatform && can("labels_print") && total > 0 ? (
+              <DownloadButton
+                path={`/assets/labels.pdf${exportQs}`}
+                filename="asset-labels.pdf"
+                label={`${hasAssetFilters ? "Filtered labels" : "All labels"} (${total})`}
+                className="btn sm subtle"
+                icon="print"
+              />
+            ) : null}
+            {labelsEnabled && isPlatform && can("labels_print") && selected.size ? (
               <DownloadButton path={`/assets/labels.pdf?ids=${[...selected].join(",")}`} filename="asset-labels.pdf" label={`Print ${selected.size} label${selected.size === 1 ? "" : "s"}`} className="btn sm subtle" icon="print" />
             ) : null}
           </div>
         </div>
-        {list.loading ? <LoadingPanel label="Loading assets…" /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+        {list.loading && !hasListData ? <LoadingPanel label="Loading assets…" /> : list.error && !hasListData ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
           <>
-            <div className="table-wrap">
+            <RefreshIndicator loading={list.loading} error={list.error} onRetry={list.reload} />
+            <div className={`table-wrap ${list.loading ? "is-refreshing" : ""}`}>
               <table className="data">
                 <thead>
                   <tr>
-                    {isPlatform && can("labels_print") ? <th style={{ width: 34 }}><span className="sr-only">Select</span></th> : null}
+                    {labelsEnabled && isPlatform && can("labels_print") ? <th style={{ width: 34 }}><span className="sr-only">Select</span></th> : null}
                     <th>Asset</th>
                     <th>Type / category</th>
                     <th>Location</th>
@@ -974,7 +1113,7 @@ export default function Assets() {
                 <tbody>
                   {items.map((a) => (
                     <tr key={a.id} className="click-row" onClick={() => setDetailId(a.id)}>
-                      {isPlatform && can("labels_print") ? (
+                      {labelsEnabled && isPlatform && can("labels_print") ? (
                         <td onClick={(e) => e.stopPropagation()}>
                           <input type="checkbox" checked={selected.has(a.id)} onChange={() => toggleSelect(a.id)} aria-label={`Select ${a.assetNumber}`} />
                         </td>
@@ -997,7 +1136,7 @@ export default function Assets() {
                   ))}
                 </tbody>
               </table>
-              {!items.length ? <div className="empty"><div className="empty-title">No assets found</div><p>{q || status || condition || warranty || locationId ? "Try clearing the filters." : isPlatform ? "Register the first asset for this company." : "This company has no assets yet."}</p></div> : null}
+              {!items.length ? <div className="empty"><div className="empty-title">No assets found</div><p>{q || assignment || warranty || locationId ? "Try clearing the filters." : isPlatform ? "Register the first asset for this company." : "This company has no assets yet."}</p></div> : null}
             </div>
             {total > 20 ? <Pager page={page} pages={pages} total={total} noun="asset" onPage={setPage} /> : null}
           </>
@@ -1008,6 +1147,7 @@ export default function Assets() {
         <AssetDetailModal
           id={detailId}
           refs={refData}
+          onRefsChanged={refs.reload}
           onClose={() => setDetailId("")}
           onChanged={() => list.reload()}
         />
@@ -1017,6 +1157,7 @@ export default function Assets() {
           open
           asset={null}
           refs={refData}
+          onRefsChanged={refs.reload}
           onClose={() => setCreateOpen(false)}
           onSaved={(created) => {
             list.reload();

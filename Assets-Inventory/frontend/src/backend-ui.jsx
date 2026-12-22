@@ -1,27 +1,85 @@
 /* Shared UI helpers for the Blueprint v3 backend shapes. */
 import { useEffect, useState } from "react";
-import { blobUrl, download } from "./api.js";
+import { blobUrl, download, isAbortError } from "./api.js";
 import { useApp } from "./context.jsx";
 import { Icon, Modal, Pill, SecretBox, fmtDate, fmtDateTime, humanize } from "./ui.jsx";
 
 export { fmtDate, fmtDateTime, humanize };
 
+/** Debounce a fast-changing value (typically a search box) by `delay` ms. */
+export function useDebouncedValue(value, delay = 300) {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delay);
+    return () => clearTimeout(timer);
+  }, [value, delay]);
+  return debounced;
+}
+
 export function useApi(loader, deps = []) {
   const [nonce, setNonce] = useState(0);
   const [state, setState] = useState({ loading: true, data: null, error: null });
   useEffect(() => {
+    const controller = new AbortController();
     let alive = true;
+    // Keep the previous data visible while a refresh runs.
     setState((s) => ({ ...s, loading: true, error: null }));
     Promise.resolve()
-      .then(loader)
-      .then((data) => alive && setState({ loading: false, data, error: null }))
-      .catch((error) => alive && setState({ loading: false, data: null, error }));
+      .then(() => loader(controller.signal))
+      .then((data) => {
+        if (alive && !controller.signal.aborted) setState({ loading: false, data, error: null });
+      })
+      .catch((error) => {
+        if (!alive || controller.signal.aborted || isAbortError(error)) return;
+        // Preserve stale data so a failed background refresh does not blank the view.
+        setState((s) => ({ loading: false, data: s.data, error }));
+      });
     return () => {
       alive = false;
+      controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, nonce]);
   return { ...state, reload: () => setNonce((n) => n + 1) };
+}
+
+/** Inline status for background refreshes and stale-data errors. */
+export function RefreshIndicator({ loading, error, onRetry }) {
+  if (!loading && !error) return null;
+  return (
+    <div className={`refresh-indicator ${error ? "is-error" : ""}`} role="status">
+      {loading ? (
+        <span>Refreshing...</span>
+      ) : (
+        <>
+          <span>{error?.message || "Could not refresh this view."}</span>
+          {onRetry ? (
+            <button type="button" className="btn sm subtle" onClick={onRetry}>
+              Retry
+            </button>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
+export function SearchClear({ value, onClear }) {
+  if (!value) return null;
+  return (
+    <button
+      type="button"
+      className="search-clear"
+      aria-label="Clear search"
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onClear();
+      }}
+    >
+      <Icon name="close" size={13} />
+    </button>
+  );
 }
 
 export function LoadingPanel({ label = "Loading…" }) {
@@ -182,6 +240,11 @@ export function QrModal({ open, asset, onClose }) {
     >
       <div className="qr-box">
         {src ? <img className="qr-img" src={src} alt={`QR code for ${asset?.assetNumber || "asset"}`} width="220" height="220" /> : <span className="muted small">{error || "Loading QR image…"}</span>}
+        {asset ? (
+          <>
+            <b className="mono">{asset.assetNumber}</b>
+          </>
+        ) : null}
         <small>Scan to open this asset record</small>
       </div>
     </Modal>

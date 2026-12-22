@@ -9,6 +9,10 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const isWindows = process.platform === "win32";
 
+// Extra arguments are forwarded to Vite, e.g. `npm run dev -- --host` or
+// `npm run dev:host` to expose the app on the local network.
+const viteArgs = process.argv.slice(2);
+
 const jobs = [
   {
     name: "api",
@@ -16,7 +20,7 @@ const jobs = [
   },
   {
     name: "web",
-    args: [path.join(root, "node_modules/vite/bin/vite.js"), "--config", "frontend/vite.config.js"],
+    args: [path.join(root, "node_modules/vite/bin/vite.js"), "--config", "frontend/vite.config.js", ...viteArgs],
   },
 ];
 

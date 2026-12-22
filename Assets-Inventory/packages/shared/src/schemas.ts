@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   ASSET_CONDITIONS,
   ASSET_STATUSES,
+  ASSET_TYPE_FIELD_TYPES,
   COMPANY_STATUSES,
 } from "./enums.ts";
 import { ROLE_KEYS } from "./permissions.ts";
@@ -40,16 +41,23 @@ export const paginationSchema = z.object({
 });
 
 export const loginSchema = z.object({
-  // Optional: most accounts can sign in with username + password only. If the same
-  // username exists in more than one company, the caller must supply the company code.
+  // Kept for API compatibility; the sign-in screen no longer asks for it.
   companyCode: z.preprocess(emptyToUndefined, z.string().trim().max(40).optional()),
-  username: z.string().trim().min(1, "Username is required.").max(80),
+  // Accepts either the account username or the account email address.
+  username: z.string().trim().min(1, "Username or email is required.").max(200),
   password: z.string().min(1, "Password is required.").max(200),
 });
 
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, "Current password is required.").max(200),
   newPassword: z.string().min(10, "New password must be at least 10 characters.").max(200),
+});
+
+export const locationSchema = z.object({
+  code: requiredCode("Location code", 20),
+  name: requiredText("Location name", 160),
+  address: optionalText(300),
+  isActive: z.boolean().optional(),
 });
 
 export const companyCreateSchema = z.object({
@@ -61,16 +69,19 @@ export const companyCreateSchema = z.object({
   maxUsers: z.coerce.number().int().min(1).max(100000).optional(),
   maxAssets: z.coerce.number().int().min(1).max(1000000).optional(),
   maxLocations: z.coerce.number().int().min(1).max(1000).optional(),
-  providerContact: optionalText(300),
   managerId: z.preprocess(emptyToUndefined, uuidSchema.optional()),
+  // Optional locations created together with the company and owned by it.
+  locations: z.array(locationSchema).max(1000).optional(),
 });
 
 export const companyUpdateSchema = z.object({
   name: z.string().trim().min(1).max(160).optional(),
-  providerContact: z.preprocess(emptyToUndefined, z.string().trim().max(300).nullable().optional()),
   maxUsers: z.coerce.number().int().min(1).max(100000).optional(),
   maxAssets: z.coerce.number().int().min(1).max(1000000).optional(),
   maxLocations: z.coerce.number().int().min(1).max(1000).optional(),
+  // Optional full location list. When present, existing locations missing from
+  // the list are soft-deleted and rows without an id are created.
+  locations: z.array(locationSchema.extend({ id: uuidSchema.optional() })).max(1000).optional(),
 });
 
 export const companyStatusSchema = z.object({
@@ -101,11 +112,8 @@ export const managerCompaniesSchema = z.object({
     .max(500),
 });
 
-export const locationSchema = z.object({
-  code: requiredCode("Location code", 20),
-  name: requiredText("Location name", 160),
-  address: optionalText(300),
-  isActive: z.boolean().optional(),
+export const locationCreateSchema = locationSchema.extend({
+  companyId: uuidSchema,
 });
 
 export const locationUpdateSchema = locationSchema.partial();
@@ -118,17 +126,29 @@ export const categorySchema = z.object({
 
 export const categoryUpdateSchema = categorySchema.partial();
 
+export const assetTypeFieldInputSchema = z.object({
+  id: uuidSchema.optional(),
+  label: requiredText("Field label", 120),
+  fieldType: z.enum(ASSET_TYPE_FIELD_TYPES),
+  options: z.array(z.string().trim().min(1, "Options cannot be blank.").max(120)).max(100).optional(),
+  isRequired: z.boolean().optional(),
+});
+
 export const assetTypeSchema = z.object({
   categoryId: uuidSchema,
   code: requiredCode("Type code", 20),
   name: requiredText("Type name", 160),
+  fields: z.array(assetTypeFieldInputSchema).max(100).optional(),
 });
 
 export const assetTypeUpdateSchema = z.object({
   categoryId: uuidSchema.optional(),
   code: z.string().trim().min(1).max(20).optional(),
   name: z.string().trim().min(1).max(160).optional(),
+  fields: z.array(assetTypeFieldInputSchema).max(100).optional(),
 });
+
+export const customFieldsSchema = z.record(z.string(), z.unknown());
 
 export const settingsUpdateSchema = z.object({
   assetNumberPattern: z.string().trim().min(1).max(120).optional(),
@@ -163,13 +183,16 @@ export const userCreateSchema = z.object({
   name: requiredText("Name", 160),
   username: requiredCode("Username", 80),
   email: z.preprocess(emptyToUndefined, z.string().trim().email("Invalid email.").max(200).optional()),
+  password: z.string().min(8, "Password must be at least 8 characters.").max(200),
   roleKey: z.string().transform((s) => s.toUpperCase()).pipe(z.enum(ROLE_KEYS)),
   locationIds: z.array(uuidSchema).max(200).optional(),
 });
 
 export const userUpdateSchema = z.object({
   name: z.string().trim().min(1).max(160).optional(),
+  username: requiredCode("Username", 80).optional(),
   email: z.preprocess(emptyToUndefined, z.string().trim().email("Invalid email.").max(200).nullable().optional()),
+  password: z.preprocess(emptyToUndefined, z.string().min(8, "Password must be at least 8 characters.").max(200).optional()),
   roleKey: z
     .string()
     .transform((s) => s.toUpperCase())
@@ -209,6 +232,7 @@ export const assetCreateSchema = z.object({
   model: optionalText(120),
   serialNumber: optionalText(160),
   specifications: optionalText(2000),
+  customFields: customFieldsSchema.optional(),
   supplier: optionalText(200),
   purchaseDate: isoDate.optional(),
   hasWarranty: z.boolean().optional().default(false),
@@ -229,6 +253,7 @@ export const assetUpdateSchema = z.object({
   model: z.preprocess(emptyToUndefined, z.string().trim().max(120).nullable().optional()),
   serialNumber: z.preprocess(emptyToUndefined, z.string().trim().max(160).nullable().optional()),
   specifications: z.preprocess(emptyToUndefined, z.string().trim().max(2000).nullable().optional()),
+  customFields: customFieldsSchema.optional(),
   supplier: z.preprocess(emptyToUndefined, z.string().trim().max(200).nullable().optional()),
   purchaseDate: z.preprocess(emptyToUndefined, z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional()),
   notes: z.preprocess(emptyToUndefined, z.string().trim().max(1000).nullable().optional()),
@@ -288,6 +313,7 @@ export const assetListQuerySchema = paginationSchema.extend({
   typeId: z.preprocess(emptyToUndefined, uuidSchema.optional()),
   holderId: z.preprocess(emptyToUndefined, uuidSchema.optional()),
   status: z.preprocess(emptyToUndefined, z.enum(ASSET_STATUSES).optional()),
+  assignment: z.preprocess(emptyToUndefined, z.enum(["assigned", "unassigned"]).optional()),
   condition: z.preprocess(emptyToUndefined, z.enum(ASSET_CONDITIONS).optional()),
   warranty: z.preprocess(emptyToUndefined, z.enum(["none", "unknown", "expired", "expiring_soon", "active"]).optional()),
   includeDeleted: z.preprocess(

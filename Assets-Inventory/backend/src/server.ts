@@ -2,13 +2,26 @@
 import { createApp } from "./app.ts";
 import { loadConfig } from "./config/env.ts";
 import { logger } from "./lib/logger.ts";
-import { disconnectPrisma } from "./lib/prisma.ts";
+import { disconnectPrisma, getPrisma } from "./lib/prisma.ts";
 
 const config = loadConfig();
 const app = createApp();
 
 const server = app.listen(config.port, () => {
   logger.info({ port: config.port, env: config.nodeEnv }, "AssetFlow API listening");
+  void getPrisma()
+    .$queryRaw<Array<{ rolname: string; rolsuper: boolean; rolbypassrls: boolean }>>`
+      SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user
+    `
+    .then(([role]) => {
+      if (role && (role.rolsuper || role.rolbypassrls)) {
+        logger.warn(
+          { role: role.rolname },
+          "Database role can bypass row-level security. Connect DATABASE_URL as assetflow_app to enforce RLS.",
+        );
+      }
+    })
+    .catch(() => undefined);
 });
 
 server.on("error", (err: NodeJS.ErrnoException) => {

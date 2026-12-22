@@ -1,6 +1,6 @@
 /* Holders: names placed on assets (not login accounts). */
 import { Router } from "express";
-import type { Holder } from "@prisma/client";
+import type { Holder, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { holderCreateSchema, holderUpdateSchema } from "@assetflow/shared";
 import { authorizeCompany } from "../lib/access.ts";
@@ -9,7 +9,10 @@ import { conflict, notFound } from "../lib/errors.ts";
 import { ah, body, query, toBool, uuidParam } from "../lib/http.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { serializeHolder } from "../lib/serializers.ts";
-import { requireAuth, requirePermission, requirePlatform } from "../middleware/auth.ts";
+import { attachmentHeaders } from "../lib/tabular.ts";
+import { generateHoldersPdf } from "../lib/pdf.ts";
+import { multiTokenWhere } from "../services/search.service.ts";
+import { requireAuth, requireFeature, requirePermission, requirePlatform } from "../middleware/auth.ts";
 
 const holderListQuery = z.object({
   search: z.string().trim().max(120).optional(),
@@ -79,6 +82,7 @@ export function holdersRouter(): Router {
   // Keep the provider-only guard on holder paths; this router is mounted at /api/v1.
   router.use(
     ["/companies/:companyId/holders", "/holders"],
+    requireFeature("holders"),
     requirePlatform,
     requirePermission("holders_manage"),
   );
@@ -92,26 +96,66 @@ export function holdersRouter(): Router {
       const includeInactive = toBool(q.includeInactive) === true;
       const items = await withScopedDb(actor, async (tx) => {
         await authorizeCompany(tx, actor, companyId);
+        const search = multiTokenWhere<Prisma.HolderWhereInput>(q.search, (token) => [
+          { name: { contains: token, mode: "insensitive" } },
+          { employeeNo: { contains: token, mode: "insensitive" } },
+          { department: { contains: token, mode: "insensitive" } },
+        ]);
+        const where: Prisma.HolderWhereInput = {
+          companyId,
+          ...(includeInactive ? {} : { isActive: true }),
+          ...(search ? search : {}),
+        };
         const rows = await tx.holder.findMany({
-          where: {
-            companyId,
-            ...(includeInactive ? {} : { isActive: true }),
-            ...(q.search
-              ? {
-                  OR: [
-                    { name: { contains: q.search, mode: "insensitive" } },
-                    { employeeNo: { contains: q.search, mode: "insensitive" } },
-                    { department: { contains: q.search, mode: "insensitive" } },
-                  ],
-                }
-              : {}),
-          },
-          orderBy: [{ isActive: "desc" }, { name: "asc" }],
+          where,
+          orderBy: [{ isActive: "desc" }, { name: "asc" }, { id: "asc" }],
           take: 200,
         });
         return rows.map(serializeHolder);
       });
       res.json({ items });
+    }),
+  );
+
+  router.get(
+    "/companies/:companyId/holders/export.pdf",
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const q = query(holderListQuery, req);
+      const includeInactive = toBool(q.includeInactive) === true;
+      const result = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const search = multiTokenWhere<Prisma.HolderWhereInput>(q.search, (token) => [
+          { name: { contains: token, mode: "insensitive" } },
+          { employeeNo: { contains: token, mode: "insensitive" } },
+          { department: { contains: token, mode: "insensitive" } },
+        ]);
+        const where: Prisma.HolderWhereInput = {
+          companyId,
+          ...(includeInactive ? {} : { isActive: true }),
+          ...(search ? search : {}),
+        };
+        const rows = await tx.holder.findMany({
+          where,
+          orderBy: [{ isActive: "desc" }, { name: "asc" }, { id: "asc" }],
+          take: 200,
+        });
+        return { companyName: company.name, rows };
+      });
+      const generatedAt = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
+      const buffer = await generateHoldersPdf({
+        companyName: result.companyName,
+        generatedAt,
+        rows: result.rows.map((h) => ({
+          name: h.name,
+          employeeNo: h.employeeNo || "",
+          department: h.department || "",
+          status: h.isActive ? "Active" : "Inactive",
+        })),
+      });
+      res.set(attachmentHeaders("holders-export.pdf", "application/pdf"));
+      res.send(buffer);
     }),
   );
 

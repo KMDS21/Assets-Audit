@@ -13,6 +13,13 @@ import {
   validatePattern,
 } from "../packages/shared/src/index.ts";
 import { assertWarrantyDates, deriveWarrantyState, warrantyDaysLeft } from "../backend/src/lib/warranty.ts";
+import {
+  formatCustomFieldValue,
+  generateFieldKey,
+  isReservedFieldLabel,
+  validateCustomFieldValues,
+  type CustomFieldDefinition,
+} from "../backend/src/lib/custom-fields.ts";
 
 test("numbering: blueprint verified examples", () => {
   const pattern = "{COMPANY}/{CAT}/{TYPE}{SEQ:3}";
@@ -153,4 +160,65 @@ test("permissions: defaults and sanitising", () => {
   assert.equal(canCreateRole("PROVIDER_MANAGER", "COMPANY_AUDITOR"), true);
   assert.equal(canCreateRole("COMPANY_AUDITOR", "COMPANY_AUDITOR"), false);
   assert.equal(ROLE_TEMPLATES.SUPER_ADMIN.length >= 19, true);
+});
+
+test("custom fields: validation, archived values and reserved labels", () => {
+  const fields: CustomFieldDefinition[] = [
+    { id: "f-os", key: "operating_system", label: "Operating system", fieldType: "TEXT", options: [], isRequired: true },
+    { id: "f-ram", key: "ram_gb", label: "RAM (GB)", fieldType: "NUMBER", options: [], isRequired: false },
+    { id: "f-date", key: "install_date", label: "Install date", fieldType: "DATE", options: [], isRequired: false },
+    { id: "f-cond", key: "touchscreen", label: "Touchscreen", fieldType: "BOOLEAN", options: [], isRequired: false },
+    {
+      id: "f-storage",
+      key: "storage_type",
+      label: "Storage type",
+      fieldType: "SELECT",
+      options: ["SSD", "HDD"],
+      isRequired: false,
+    },
+    { id: "f-old", key: "old_note", label: "Old note", fieldType: "TEXT", options: [], isRequired: false, archivedAt: new Date() },
+  ];
+
+  const valid = validateCustomFieldValues(fields, {
+    "f-os": " Windows 11 ",
+    "f-ram": "16",
+    "f-date": "2026-02-28",
+    "f-cond": "yes",
+    "f-storage": "ssd",
+  });
+  assert.deepEqual(valid.errors, []);
+  assert.deepEqual(valid.values, {
+    "f-os": "Windows 11",
+    "f-ram": 16,
+    "f-date": "2026-02-28",
+    "f-cond": true,
+    "f-storage": "SSD",
+  });
+
+  const missingRequired = validateCustomFieldValues(fields, { "f-ram": "not-a-number" });
+  assert.equal(missingRequired.errors.length, 2);
+  assert.ok(missingRequired.errors.some((e) => e.label === "Operating system" && e.message === "is required."));
+  assert.ok(missingRequired.errors.some((e) => e.label === "RAM (GB)" && e.message === "must be a number."));
+
+  const badSelect = validateCustomFieldValues(fields, { "f-os": "Linux", "f-storage": "NVMe" });
+  assert.equal(badSelect.errors.length, 1);
+  assert.equal(badSelect.errors[0]?.label, "Storage type");
+
+  const unknownAndArchived = validateCustomFieldValues(
+    fields,
+    { "f-os": "Linux", "f-unknown": "x", "f-old": "changed" },
+    { preserveArchived: { "f-old": "kept" } },
+  );
+  assert.ok(unknownAndArchived.errors.some((e) => e.label === "f-unknown"));
+  assert.ok(unknownAndArchived.errors.some((e) => e.label === "Old note" && /archived/.test(e.message)));
+  assert.equal(unknownAndArchived.values["f-old"], "kept");
+
+  assert.equal(isReservedFieldLabel("Serial number"), true);
+  assert.equal(isReservedFieldLabel("Purchase date"), true);
+  assert.equal(isReservedFieldLabel("Operating system"), false);
+
+  const keys = new Set(["operating_system"]);
+  assert.equal(generateFieldKey("Operating system", keys), "operating_system_2");
+  assert.equal(formatCustomFieldValue({ fieldType: "BOOLEAN" }, true), "Yes");
+  assert.equal(formatCustomFieldValue({ fieldType: "BOOLEAN" }, "no"), "No");
 });

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, Modal, PageHead } from "../ui.jsx";
-import { EmptyPanel, ErrorPanel, LoadingPanel, UserStatusPill, useApi } from "../backend-ui.jsx";
+import { DownloadButton, EmptyPanel, ErrorPanel, LoadingPanel, RefreshIndicator, SearchClear, UserStatusPill, useApi, useDebouncedValue } from "../backend-ui.jsx";
 
 function HolderForm({ open, holder, companyId, onClose, onSaved }) {
   const { toast } = useApp();
@@ -78,9 +78,13 @@ export default function Holders() {
   const [search, setSearch] = useState("");
   const [includeInactive, setIncludeInactive] = useState(true);
   const [modal, setModal] = useState(null);
+  const debouncedSearch = useDebouncedValue(search, 300);
   const list = useApi(
-    () => (companyId && can("holders_manage") ? api(`/companies/${companyId}/holders${qs({ search, includeInactive: includeInactive ? "1" : "" })}`) : Promise.resolve({ items: [] })),
-    [companyId, search, includeInactive],
+    (signal) =>
+      companyId && can("holders_manage")
+        ? api(`/companies/${companyId}/holders${qs({ search: debouncedSearch, includeInactive: includeInactive ? "1" : "" })}`, { signal })
+        : Promise.resolve({ items: [] }),
+    [companyId, debouncedSearch, includeInactive],
   );
 
   if (!companyId) return (<><PageHead title="Holders" /><div className="panel"><EmptyPanel title="No company selected" /></div></>);
@@ -97,18 +101,25 @@ export default function Holders() {
     }
   };
 
+  const exportQs = qs({
+    search: debouncedSearch,
+    includeInactive: includeInactive ? "1" : "",
+  });
+
   return (
     <>
       <PageHead title="Holders" sub={`Names on assets at ${activeCompany.name}`}>
+        <DownloadButton path={`/companies/${companyId}/holders/export.pdf${exportQs}`} filename="holders-export.pdf" label="Download PDF" className="btn subtle" />
         <button type="button" className="btn primary" onClick={() => setModal({ holder: null })}><Icon name="plus" size={16} /> Add holder</button>
       </PageHead>
       <section className="panel">
         <div className="panel-head">
           <div><h3>Holder directory</h3><p>{items.length} shown</p></div>
           <div className="toolbar-inline">
-            <label className="search-input">
+            <label className={`search-input ${search ? "has-clear" : ""}`}>
               <span><Icon name="search" size={15} /></span>
               <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, employee no or department" aria-label="Search holders" />
+              <SearchClear value={search} onClear={() => setSearch("")} />
             </label>
             <label className="check-line">
               <input type="checkbox" checked={includeInactive} onChange={(e) => setIncludeInactive(e.target.checked)} />
@@ -116,8 +127,10 @@ export default function Holders() {
             </label>
           </div>
         </div>
-        {list.loading ? <LoadingPanel label="Loading holders…" /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
-          <div className="table-wrap">
+        {list.loading && !list.data ? <LoadingPanel label="Loading holders…" /> : list.error && !list.data ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+          <>
+            <RefreshIndicator loading={list.loading} error={list.error} onRetry={list.reload} />
+            <div className={`table-wrap ${list.loading ? "is-refreshing" : ""}`}>
             <table className="data">
               <thead><tr><th>Name</th><th>Employee no</th><th>Department</th><th>Status</th><th aria-label="Actions" /></tr></thead>
               <tbody>
@@ -138,7 +151,8 @@ export default function Holders() {
               </tbody>
             </table>
             {!items.length ? <div className="empty"><div className="empty-title">No holders found</div><p>Add a holder here or type a new name while assigning an asset.</p></div> : null}
-          </div>
+            </div>
+          </>
         )}
       </section>
       {modal ? <HolderForm key={modal.holder?.id || "new"} open holder={modal.holder} companyId={companyId} onClose={() => setModal(null)} onSaved={list.reload} /> : null}

@@ -1,7 +1,7 @@
 /* Authentication, refresh-token rotation, password changes and /me. */
 import crypto from "node:crypto";
 import { Router, type Request, type Response } from "express";
-import type { Company } from "@prisma/client";
+import type { Company, Prisma } from "@prisma/client";
 import { changePasswordSchema, loginSchema, type RoleKey } from "@assetflow/shared";
 import { loadConfig, REFRESH_COOKIE, ACCESS_TOKEN_TYPE, type AppConfig } from "../config/env.ts";
 import { accessibleCompanyIds, homeForRole } from "../lib/access.ts";
@@ -95,11 +95,14 @@ async function issueRefreshRecord(
 }
 
 async function assertAccountUsable(
-  user: { isActive: boolean; company: Company | null },
+  user: { isActive: boolean; deletedAt?: Date | null; company: Company | null },
   company: Company | null,
 ) {
-  if (!user.isActive) throw unauthorized("This account has been deactivated.", "ACCOUNT_DISABLED");
+  if (!user.isActive || user.deletedAt) throw unauthorized("This account has been deactivated.", "ACCOUNT_DISABLED");
   if (company) {
+    if (company.deletedAt) {
+      throw new AppError("This company account has been deleted. Contact the platform team.", 403, "COMPANY_DELETED");
+    }
     if (company.status === "SUSPENDED") {
       throw new AppError("This company account is suspended. Contact the platform team.", 403, "COMPANY_SUSPENDED");
     }
@@ -127,51 +130,54 @@ export function authRouter(): Router {
       const key = throttleKey(req, throttleIdentity);
       checkThrottle(key);
 
-      let ambiguous = false;
-      const user = await withSystemDb(async (tx) => {
+      // Resolve candidate accounts by username or email. A company code is still
+      // accepted for backwards compatibility, but the UI no longer asks for it.
+      const identifier = input.username.trim();
+      const candidates = await withSystemDb(async (tx) => {
+        let companyId: string | null = null;
+        let providerOnly = false;
         if (hasCode) {
-          if (!isPlatform) {
+          if (isPlatform) {
+            providerOnly = true;
+          } else {
             const company = await tx.company.findFirst({
-              where: { code: { equals: rawCode, mode: "insensitive" } },
+              where: { code: { equals: rawCode, mode: "insensitive" }, deletedAt: null },
             });
-            if (!company) return null;
+            if (!company) return [];
+            companyId = company.id;
           }
-          return tx.user.findUnique({
-            where: { loginKey: `${prefix}:${usernameLower}` },
-            include: { role: true, company: true },
-          });
         }
-        // No company code: usernames are unique in the common case. If two companies
-        // share the same username, ask for the company code rather than guessing.
-        const matches = await tx.user.findMany({
-          where: { username: usernameLower },
+        const where: Prisma.UserWhereInput = {
+          deletedAt: null,
+          OR: [
+            { username: usernameLower },
+            { email: { equals: identifier, mode: "insensitive" } },
+          ],
+          ...(companyId ? { companyId } : {}),
+          ...(providerOnly ? { userType: "PROVIDER" } : {}),
+        };
+        return tx.user.findMany({
+          where,
           include: { role: true, company: true },
-          take: 2,
+          take: 20,
         });
-        if (matches.length > 1) {
-          ambiguous = true;
-          return null;
-        }
-        return matches[0] ?? null;
       });
 
-      if (ambiguous) {
-        throw new AppError(
-          "This username is used in more than one company. Please enter your company code.",
-          400,
-          "COMPANY_CODE_REQUIRED",
-        );
+      let user: (typeof candidates)[number] | null = null;
+      for (const candidate of candidates) {
+        if (!(await verifyPassword(candidate.passwordHash, input.password))) continue;
+        if (user) {
+          // The same identifier and password match more than one account; never guess.
+          user = null;
+          break;
+        }
+        user = candidate;
       }
       if (!user) {
         failThrottle(key);
         throw unauthorized("Invalid username or password.", "INVALID_CREDENTIALS");
       }
       await assertAccountUsable(user, user.company);
-      const ok = await verifyPassword(user.passwordHash, input.password);
-      if (!ok) {
-        failThrottle(key);
-        throw unauthorized("Invalid username or password.", "INVALID_CREDENTIALS");
-      }
       failures.delete(key);
 
       // When a company code is supplied, enforce that the account type matches it.
@@ -230,14 +236,15 @@ export function authRouter(): Router {
             throw unauthorized("Session is no longer valid. Please sign in again.", "REFRESH_TOKEN_INVALID");
           }
 
-          if (existing.revokedAt || existing.expiresAt.getTime() <= Date.now()) {
-            if (existing.revokedAt) {
-              await tx.refreshToken.updateMany({
-                where: { familyId: existing.familyId, revokedAt: null },
-                data: { revokedAt: new Date() },
-              });
-            }
-            return { reused: true as const };
+          if (existing.revokedAt) {
+            await tx.refreshToken.updateMany({
+              where: { familyId: existing.familyId, revokedAt: null },
+              data: { revokedAt: new Date() },
+            });
+            return { reused: true as const, expired: false as const };
+          }
+          if (existing.expiresAt.getTime() <= Date.now()) {
+            return { reused: false as const, expired: true as const };
           }
           await assertAccountUsable(existing.user, existing.user.company);
 
@@ -253,7 +260,7 @@ export function authRouter(): Router {
               where: { familyId: existing.familyId, revokedAt: null },
               data: { revokedAt: new Date() },
             });
-            return { reused: true as const };
+            return { reused: true as const, expired: false as const };
           }
           await tx.refreshToken.create({
             data: {
@@ -268,6 +275,7 @@ export function authRouter(): Router {
           });
           return {
             reused: false as const,
+            expired: false as const,
             raw,
             userId: existing.userId,
             mustChange: existing.user.mustChangePassword,
@@ -276,6 +284,10 @@ export function authRouter(): Router {
         if (result.reused) {
           clearRefreshCookie(res, config);
           throw unauthorized("Session has expired. Please sign in again.", "REFRESH_TOKEN_REUSED");
+        }
+        if (result.expired) {
+          clearRefreshCookie(res, config);
+          throw unauthorized("Your session has expired. Please sign in again.", "REFRESH_TOKEN_EXPIRED");
         }
         setRefreshCookie(res, result.raw, config);
         res.json(accessResponse(result.userId, config, { must_change_password: result.mustChange }));
@@ -399,7 +411,11 @@ export function meRouter(): Router {
           type: actor.isPlatform ? "platform" : "company",
           companyId: actor.companyId,
           locationIds: actor.locationIds,
-          assetScope: "all",
+          assetScope: !actor.isPlatform && !actor.permissions.has("assets_view_all")
+            ? "none"
+            : !actor.isPlatform && actor.locationIds
+              ? "locations"
+              : "all",
           companies: actor.isPlatform ? companies.map((c) => c.id) : actor.companyId ? [actor.companyId] : [],
         },
       });

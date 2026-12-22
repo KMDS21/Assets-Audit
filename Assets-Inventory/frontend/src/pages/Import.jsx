@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api } from "../api.js";
+import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, Notice, PageHead } from "../ui.jsx";
 import { DownloadButton, EmptyPanel, Pager } from "../backend-ui.jsx";
@@ -51,18 +51,29 @@ export default function ImportPage() {
 
   return (
     <>
-      <PageHead title="Import assets" sub={`CSV import into ${activeCompany.name}`}>
-        <DownloadButton path="/assets/import/template.csv" filename="asset-import-template.csv" label="Download template" className="btn subtle" icon="template" />
-      </PageHead>
+      <PageHead title="Import assets" sub={`CSV import into ${activeCompany.name}`} />
 
       <section className="panel">
         <div className="panel-head"><div><h3>Upload CSV</h3><p>Preview first. Nothing is written until you commit.</p></div></div>
+        <div className="import-template-bar">
+          <div>
+            <b>Import template</b>
+            <p>Download the CSV template with every supported column and this company&apos;s custom fields.</p>
+          </div>
+          <DownloadButton
+            path={`/assets/import/template.csv${qs({ companyId: activeCompany.id })}`}
+            filename="asset-import-template.csv"
+            label="Download template file"
+            className="btn subtle"
+            icon="template"
+          />
+        </div>
         <form className="form-stack" onSubmit={upload("preview")}>
           <div className="form-grid two">
             <div className="field full">
               <label htmlFor="importFile">CSV file</label>
               <input id="importFile" type="file" accept=".csv,text/csv" onChange={(e) => { setFile(e.target.files?.[0] || null); setPreview(null); setResult(null); }} />
-              <small>Header columns: name, categoryCode, typeCode, locationCode, holderName, brand, model, serialNumber, purchaseDate, hasWarranty, warrantyStart, warrantyEnd, condition, status, notes.</small>
+              <small>Use the template file above so column names match. Extra fields defined for asset types are included automatically.</small>
             </div>
             <label className="check-line">
               <input type="checkbox" checked={skipInvalid} onChange={(e) => setSkipInvalid(e.target.checked)} />

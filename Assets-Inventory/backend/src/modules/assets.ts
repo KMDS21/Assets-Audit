@@ -1,6 +1,6 @@
 /* Asset register: list, create, update, soft delete, holder/location/condition/warranty. */
 import { Router } from "express";
-import type { Asset, AssetCondition as PrismaCondition } from "@prisma/client";
+import type { Asset, AssetCondition as PrismaCondition, Prisma } from "@prisma/client";
 import {
   assetCreateSchema,
   assetListQuerySchema,
@@ -13,7 +13,12 @@ import {
 } from "@assetflow/shared";
 import { authorizeCompany } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
-import { queryAssetRows } from "../lib/asset-query.ts";
+import {
+  asCustomFieldRecord,
+  assertCustomFieldValuesValid,
+  validateCustomFieldValues,
+} from "../lib/custom-fields.ts";
+import { queryAssetRows } from "../services/asset-query.service.ts";
 import {
   auditActor,
   canViewAllAssets,
@@ -25,6 +30,7 @@ import {
 } from "../lib/asset-service.ts";
 import { badRequest, conflict, notFound } from "../lib/errors.ts";
 import { ah, body, parseDateOnly, query, uuidParam } from "../lib/http.ts";
+import { findCompanyLocation } from "../lib/locations.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import {
   assetInclude,
@@ -161,26 +167,65 @@ export function assetsRouter(): Router {
         }
 
         // Validate type/location references.
-        if (input.typeId !== undefined && input.typeId !== asset.typeId) {
+        const typeChanged = input.typeId !== undefined && input.typeId !== asset.typeId;
+        let targetTypeFields: Array<{
+          id: string;
+          key: string;
+          label: string;
+          fieldType: string;
+          options: string[];
+          isRequired: boolean;
+          sortOrder: number;
+          archivedAt: Date | null;
+        }> = [];
+        if (typeChanged) {
           const type = await tx.assetType.findFirst({
             where: { id: input.typeId, category: { companyId: company.id } },
+            include: {
+              fields: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+            },
           });
           if (!type) throw badRequest("Select a valid asset type.", "ASSET_TYPE_NOT_FOUND", { field: "typeId" });
+          targetTypeFields = type.fields;
+        }
+
+        // Custom fields are validated against the selected type. Changing the
+        // type clears old type-specific values and requires values for the new type.
+        let nextCustomFields: Prisma.InputJsonValue | undefined;
+        if (typeChanged) {
+          const validation = validateCustomFieldValues(
+            targetTypeFields,
+            input.customFields ?? {},
+            { enforceRequired: true },
+          );
+          assertCustomFieldValuesValid(validation);
+          nextCustomFields = validation.values as Prisma.InputJsonValue;
+        } else if (input.customFields !== undefined) {
+          const currentType = await tx.assetType.findUniqueOrThrow({
+            where: { id: asset.typeId },
+            include: {
+              fields: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+            },
+          });
+          const validation = validateCustomFieldValues(currentType.fields, input.customFields, {
+            preserveArchived: asCustomFieldRecord(asset.customFields),
+            enforceRequired: true,
+          });
+          assertCustomFieldValuesValid(validation);
+          nextCustomFields = validation.values as Prisma.InputJsonValue;
         }
         let newLocationId: string | undefined;
         if (input.locationId !== undefined && input.locationId !== asset.locationId) {
           if (asset.status === "DISPOSED" || newStatus === "DISPOSED") {
             throw conflict("A disposed asset cannot change location.", "ASSET_DISPOSED");
           }
-          const loc = await tx.location.findFirst({
-            where: { id: input.locationId, companyId: company.id },
-          });
+          const loc = await findCompanyLocation(tx, company.id, input.locationId);
           if (!loc) throw badRequest("Select a valid location.", "LOCATION_NOT_FOUND", { field: "locationId" });
           if (!loc.isActive) throw badRequest("Select an active location.", "LOCATION_INACTIVE", { field: "locationId" });
           newLocationId = loc.id;
         }
 
-        const updateData: Record<string, unknown> = {};
+        const updateData: Prisma.AssetUncheckedUpdateInput = {};
         if (input.name !== undefined) updateData.name = input.name;
         if (input.typeId !== undefined) updateData.typeId = input.typeId;
         if (newLocationId) updateData.locationId = newLocationId;
@@ -188,6 +233,7 @@ export function assetsRouter(): Router {
         if (input.model !== undefined) updateData.model = input.model ?? null;
         if (input.serialNumber !== undefined) updateData.serialNumber = input.serialNumber ?? null;
         if (input.specifications !== undefined) updateData.specifications = input.specifications ?? null;
+        if (nextCustomFields !== undefined) updateData.customFields = nextCustomFields;
         if (input.supplier !== undefined) updateData.supplier = input.supplier ?? null;
         if (input.purchaseDate !== undefined) updateData.purchaseDate = parseDateOnly(input.purchaseDate);
         if (input.notes !== undefined) updateData.notes = input.notes ?? null;
@@ -214,7 +260,7 @@ export function assetsRouter(): Router {
         }
 
         if (nonConditionChange) {
-          await tx.asset.update({ where: { id: asset.id }, data: updateData as never });
+          await tx.asset.update({ where: { id: asset.id }, data: updateData });
         }
 
         if (newLocationId) {
@@ -475,7 +521,7 @@ export function assetsRouter(): Router {
         const asset = await loadAssetForActor(tx, actor, id);
         const company = await authorizeCompany(tx, actor, asset.companyId);
         if (asset.status === "DISPOSED") throw conflict("A disposed asset cannot change location.", "ASSET_DISPOSED");
-        const target = await tx.location.findFirst({ where: { id: input.locationId, companyId: company.id } });
+        const target = await findCompanyLocation(tx, company.id, input.locationId);
         if (!target) throw badRequest("Select a valid location.", "LOCATION_NOT_FOUND", { field: "locationId" });
         if (!target.isActive) throw badRequest("Select an active location.", "LOCATION_INACTIVE", { field: "locationId" });
         if (target.id === asset.locationId) throw conflict("The asset is already at that location.", "SAME_LOCATION");

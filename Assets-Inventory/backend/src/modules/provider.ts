@@ -23,7 +23,7 @@ async function managerPayload(tx: Db, userId: string) {
       managerAssignments: { include: { company: true }, orderBy: { createdAt: "asc" } },
     },
   });
-  if (!user) throw notFound("Provider manager not found.");
+  if (!user || user.deletedAt) throw notFound("Provider manager not found.");
   return {
     ...serializeUser(user),
     companies: user.managerAssignments.map((a) => ({
@@ -46,7 +46,7 @@ export function providerRouter(): Router {
     ah(async (_req, res) => {
       const managers = await withSystemDb(async (tx) => {
         const rows = await tx.user.findMany({
-          where: { userType: "PROVIDER", role: { key: "PROVIDER_MANAGER" } },
+          where: { userType: "PROVIDER", role: { key: "PROVIDER_MANAGER" }, deletedAt: null },
           include: {
             role: true,
             managerAssignments: { include: { company: true }, orderBy: { createdAt: "asc" } },
@@ -80,8 +80,11 @@ export function providerRouter(): Router {
       const passwordHash = await hashPassword(tempPassword);
       const created = await withSystemDb(async (tx) => {
         const roleId = await providerRoleId(tx, "PROVIDER_MANAGER");
-        const existing = await tx.user.findUnique({ where: { loginKey } });
-        if (existing) throw badRequest("That username is already used by a provider manager.", "USERNAME_TAKEN");
+        const existing = await tx.user.findFirst({
+          where: { username, deletedAt: null },
+          select: { id: true },
+        });
+        if (existing) throw badRequest("That username is already used. Choose another username.", "USERNAME_TAKEN");
         const user = await tx.user.create({
           data: {
             companyId: null,
@@ -120,7 +123,7 @@ export function providerRouter(): Router {
       const input = body(managerUpdateSchema, req);
       const updated = await withSystemDb(async (tx) => {
         const target = await tx.user.findUnique({ where: { id }, include: { role: true } });
-        if (!target || target.userType !== "PROVIDER" || target.role.key !== "PROVIDER_MANAGER") {
+        if (!target || target.deletedAt || target.userType !== "PROVIDER" || target.role.key !== "PROVIDER_MANAGER") {
           throw notFound("Provider manager not found.");
         }
         await tx.user.update({
@@ -164,11 +167,11 @@ export function providerRouter(): Router {
       if (primaryCount > 1) throw badRequest("Only one company can be marked as primary.", "MULTIPLE_PRIMARY");
       const result = await withSystemDb(async (tx) => {
         const target = await tx.user.findUnique({ where: { id }, include: { role: true } });
-        if (!target || target.userType !== "PROVIDER" || target.role.key !== "PROVIDER_MANAGER") {
+        if (!target || target.deletedAt || target.userType !== "PROVIDER" || target.role.key !== "PROVIDER_MANAGER") {
           throw notFound("Provider manager not found.");
         }
         if (ids.length) {
-          const found = await tx.company.findMany({ where: { id: { in: ids } }, select: { id: true } });
+          const found = await tx.company.findMany({ where: { id: { in: ids }, deletedAt: null }, select: { id: true } });
           if (found.length !== ids.length) throw badRequest("One or more companies were not found.", "COMPANY_NOT_FOUND");
         }
         await tx.managerAssignment.deleteMany({ where: { userId: id } });
@@ -195,6 +198,40 @@ export function providerRouter(): Router {
         return managerPayload(tx, id);
       });
       res.json(result);
+    }),
+  );
+
+  router.delete(
+    "/managers/:id",
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const id = uuidParam(req.params.id, "Manager");
+      await withSystemDb(async (tx) => {
+        const target = await tx.user.findUnique({ where: { id }, include: { role: true } });
+        if (!target || target.deletedAt || target.userType !== "PROVIDER" || target.role.key !== "PROVIDER_MANAGER") {
+          throw notFound("Provider manager not found.");
+        }
+        const now = new Date();
+        await tx.user.update({
+          where: { id },
+          data: { deletedAt: now, isActive: false },
+        });
+        await tx.managerAssignment.deleteMany({ where: { userId: id } });
+        await tx.refreshToken.updateMany({
+          where: { userId: id, revokedAt: null },
+          data: { revokedAt: now },
+        });
+        await writeAudit(tx, {
+          companyId: null,
+          actor: { userId: actor.userId, name: actor.name, roleKey: actor.roleKey },
+          action: "provider_manager_deleted",
+          entityType: "user",
+          entityId: id,
+          entityLabel: target.username,
+          summary: `Deleted provider manager ${target.name}`,
+        });
+      });
+      res.status(204).send();
     }),
   );
 

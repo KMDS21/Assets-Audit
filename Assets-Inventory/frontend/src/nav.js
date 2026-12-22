@@ -15,18 +15,17 @@ export function workspaceNav(session, company) {
     { key: "assets", label: "Assets", icon: "assets", show: true },
     { key: "movements", label: "Movements", icon: "movements", show: true },
   ];
+  const feature = (key) => (typeof session.hasFeature === "function" ? session.hasFeature(key) : true);
   if (isProvider) {
     items.push(
-      { key: "holders", label: "Holders", icon: "users", show: session.can("holders_manage") },
+      { key: "holders", label: "Holders", icon: "users", show: session.can("holders_manage") && feature("holders") },
       { key: "people", label: "People", icon: "users", show: session.can("users_manage") },
       { key: "setup", label: "Set-up", icon: "setup", show: session.can("settings_manage", "locations_manage", "categories_manage", "roles_manage") },
-      { key: "import", label: "Import", icon: "import", show: session.can("import") },
+      { key: "import", label: "Import", icon: "import", show: session.can("import") && feature("import_export") },
     );
-  } else if (session.can("users_manage")) {
-    items.push({ key: "people", label: "People", icon: "users", show: true });
   }
-  items.push({ key: "reports", label: "Reports", icon: "reports", show: session.can("reports_view") });
-  items.push({ key: "activity", label: isAuditor(session) ? "Activity" : "Activity", icon: "audit", show: session.can("audit_view") });
+  items.push({ key: "reports", label: "Reports", icon: "reports", show: session.can("reports_view") && feature("reports") });
+  items.push({ key: "activity", label: isAuditor(session) ? "Activity" : "Activity", icon: "audit", show: session.can("audit_view") && feature("audit") });
   return items.filter((i) => i.show);
 }
 
@@ -36,10 +35,12 @@ export function getNav(session, activeCompany) {
     const items = [{ key: "companies", label: "Companies", icon: "platform", show: true }];
     if (session.roleKey === "SUPER_ADMIN") {
       items.push({ key: "provider-team", label: "Provider team", icon: "users", show: session.can("providers_manage") });
+    }
+    if (session.roleKey === "SUPER_ADMIN") {
       if (!activeCompany) {
         items.push(
-          { key: "platform-reports", label: "Reports", icon: "reports", show: true },
-          { key: "platform-activity", label: "Activity", icon: "audit", show: true },
+          { key: "platform-reports", label: "Reports", icon: "reports", show: typeof session.hasFeature !== "function" || session.hasFeature("reports") },
+          { key: "platform-activity", label: "Activity", icon: "audit", show: typeof session.hasFeature !== "function" || session.hasFeature("audit") },
         );
       }
     }

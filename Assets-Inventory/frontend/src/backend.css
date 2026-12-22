@@ -90,6 +90,17 @@
   border-bottom: 1px solid var(--border);
 }
 
+.panel-note {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--primary-border);
+  border-radius: 10px;
+  background: var(--primary-soft);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .check-line {
   display: flex;
   align-items: flex-start;
@@ -202,4 +213,69 @@
 
 .form-actions {
   flex-wrap: wrap;
+}
+.import-template-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.import-template-bar b {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--text);
+  font-size: 13.5px;
+}
+.import-template-bar p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+/* Session UX: login notices and company-code prompt. */
+.login-notice {
+  margin: 0 0 16px;
+}
+.login-toggle {
+  align-self: flex-start;
+  margin: -2px 0 6px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--primary-ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.login-toggle:hover {
+  text-decoration: underline;
+}
+
+/* Full-screen session check / retry screens (single panel, light card). */
+.login-booting {
+  grid-template-columns: 1fr;
+}
+.login-booting .login-panel {
+  min-height: 100vh;
+  align-items: center;
+}
+.login-booting .login-card .login-brand {
+  margin-bottom: 18px;
+}
+.login-booting .login-card .login-brand b {
+  color: var(--text);
+}
+.login-booting .login-card .login-brand small {
+  color: var(--muted);
+}
+.login-booting .login-card .login-brand .brand-plate {
+  box-shadow: var(--shadow-sm);
 }

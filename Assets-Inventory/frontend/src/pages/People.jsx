@@ -2,12 +2,12 @@ import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, Modal, PageHead, humanize } from "../ui.jsx";
-import { CredentialsModal, EmptyPanel, ErrorPanel, LoadingPanel, RolePill, UserStatusPill, useApi } from "../backend-ui.jsx";
+import { CredentialsModal, DownloadButton, EmptyPanel, ErrorPanel, LoadingPanel, RolePill, UserStatusPill, useApi } from "../backend-ui.jsx";
 
 function UserForm({ open, user, companyId, roles, locations, onClose, onSaved }) {
   const { toast } = useApp();
   const editing = Boolean(user?.id);
-  const [form, setForm] = useState({ name: "", username: "", email: "", roleKey: roles[0] || "COMPANY_AUDITOR", isActive: true, locationIds: [] });
+  const [form, setForm] = useState({ name: "", username: "", email: "", password: "", roleKey: roles[0] || "COMPANY_AUDITOR", isActive: true, locationIds: [] });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const rolesKey = roles.join(",");
@@ -20,12 +20,13 @@ function UserForm({ open, user, companyId, roles, locations, onClose, onSaved })
         name: user.name || "",
         username: user.username || "",
         email: user.email || "",
+        password: "",
         roleKey: user.roleKey || roles[0] || "COMPANY_AUDITOR",
         isActive: user.isActive !== false,
         locationIds: user.locationIds || [],
       });
     } else {
-      setForm({ name: "", username: "", email: "", roleKey: roles[0] || "COMPANY_AUDITOR", isActive: true, locationIds: [] });
+      setForm({ name: "", username: "", email: "", password: "", roleKey: roles[0] || "COMPANY_AUDITOR", isActive: true, locationIds: [] });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, user, rolesKey]);
@@ -47,7 +48,9 @@ function UserForm({ open, user, companyId, roles, locations, onClose, onSaved })
           method: "PATCH",
           body: {
             name: form.name,
+            username: form.username,
             email: form.email || null,
+            ...(form.password ? { password: form.password } : {}),
             roleKey: form.roleKey,
             isActive: form.isActive,
             ...(locations.length ? { locationIds: form.locationIds } : {}),
@@ -62,6 +65,7 @@ function UserForm({ open, user, companyId, roles, locations, onClose, onSaved })
             name: form.name,
             username: form.username,
             email: form.email || undefined,
+            password: form.password,
             roleKey: form.roleKey,
             ...(locations.length ? { locationIds: form.locationIds } : {}),
           },
@@ -82,7 +86,7 @@ function UserForm({ open, user, companyId, roles, locations, onClose, onSaved })
       open={open}
       onClose={onClose}
       title={editing ? `Edit ${user.name}` : "Add account"}
-      sub={editing ? "Role, status and location scope" : "A temporary password is shown once after creation."}
+      sub={editing ? "Update login credentials, role, status and location scope." : "Assign the username, email and password for this company account."}
       wide
       foot={
         <>
@@ -97,21 +101,28 @@ function UserForm({ open, user, companyId, roles, locations, onClose, onSaved })
             <label htmlFor="userName">Full name *</label>
             <input id="userName" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} maxLength={160} required />
           </div>
-          {!editing ? (
-            <div className="field">
-              <label htmlFor="userUsername">Username *</label>
-              <input id="userUsername" value={form.username} onChange={(e) => setForm((f) => ({ ...f, username: e.target.value.toLowerCase() }))} maxLength={80} required />
-              <small>Signs in with this company&apos;s code and this username.</small>
-            </div>
-          ) : (
-            <div className="field">
-              <label>Username</label>
-              <input value={user.username} readOnly />
-            </div>
-          )}
+          <div className="field">
+            <label htmlFor="userUsername">Username *</label>
+            <input id="userUsername" value={form.username} onChange={(e) => setForm((f) => ({ ...f, username: e.target.value.toLowerCase() }))} maxLength={80} required />
+            <small>Signs in with this username or email.</small>
+          </div>
           <div className="field">
             <label htmlFor="userEmail">Email</label>
             <input id="userEmail" type="email" value={form.email} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} maxLength={200} />
+          </div>
+          <div className="field">
+            <label htmlFor="userPassword">{editing ? "New password" : "Password *"}</label>
+            <input
+              id="userPassword"
+              type="password"
+              autoComplete="new-password"
+              value={form.password}
+              onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
+              minLength={editing ? undefined : 8}
+              maxLength={200}
+              required={!editing}
+            />
+            <small>{editing ? "Leave blank to keep the current password." : "At least 8 characters. Assigned by the provider manager."}</small>
           </div>
           <div className="field">
             <label htmlFor="userRole">Role *</label>
@@ -150,31 +161,38 @@ function UserForm({ open, user, companyId, roles, locations, onClose, onSaved })
 }
 
 export default function People() {
-  const { activeCompany, can, roleKey, isPlatform, toast } = useApp();
+  const { activeCompany, can, isPlatform, toast, confirm } = useApp();
   const companyId = activeCompany?.id || "";
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [credentials, setCredentials] = useState(null);
 
   const list = useApi(
-    () => (companyId && can("users_manage") ? api(`/companies/${companyId}/users`) : Promise.resolve({ items: [] })),
+    (signal) =>
+      companyId && can("users_manage")
+        ? api(`/companies/${companyId}/users`, { signal })
+        : Promise.resolve({ items: [] }),
     [companyId, can("users_manage")],
   );
   const companyInfo = useApi(
-    () => (companyId ? api(`/companies/${companyId}`) : Promise.resolve(null)),
+    (signal) => (companyId ? api(`/companies/${companyId}`, { signal }) : Promise.resolve(null)),
     [companyId],
   );
   const locations = useApi(
-    () => (companyId && isPlatform ? api(`/companies/${companyId}/locations`) : Promise.resolve({ items: [] })),
+    (signal) =>
+      companyId && isPlatform
+        ? api(`/companies/${companyId}/locations`, { signal })
+        : Promise.resolve({ items: [] }),
     [companyId, isPlatform],
   );
 
   if (!companyId) return (<><PageHead title="People" /><div className="panel"><EmptyPanel title="No company selected" /></div></>);
+  if (!isPlatform) return (<><PageHead title="People" /><div className="panel"><EmptyPanel title="Not available" text="Company accounts are managed by the provider team." /></div></>);
   if (!can("users_manage")) return (<><PageHead title="People" /><div className="panel"><EmptyPanel title="Not available" text="You do not have permission to manage accounts." /></div></>);
 
   const items = list.data?.items || [];
   const locs = locations.data?.items || [];
-  const roles = roleKey === "COMPANY_MANAGER" ? ["COMPANY_AUDITOR"] : ["COMPANY_MANAGER", "COMPANY_AUDITOR"];
+  const roles = ["COMPANY_MANAGER", "COMPANY_AUDITOR"];
   const counts = companyInfo.data?.counts;
   const maxUsers = companyInfo.data?.maxUsers || activeCompany.maxUsers || 0;
 
@@ -197,14 +215,38 @@ export default function People() {
     }
   };
 
+  const deleteAccount = async (u) => {
+    const ok = await confirm({
+      title: `Delete ${u.name}?`,
+      message: `Deleting ${u.username} signs the account out immediately and frees the username for reuse. History is kept.`,
+      danger: true,
+      confirmText: "Delete account",
+    });
+    if (!ok) return;
+    try {
+      await api(`/users/${u.id}`, { method: "DELETE" });
+      toast("Account deleted");
+      list.reload();
+      companyInfo.reload();
+    } catch (err) {
+      toast(err?.message || "The account could not be deleted.", "error");
+    }
+  };
+
   return (
     <>
       <PageHead
-        title={roleKey === "COMPANY_MANAGER" || !isPlatform ? "Auditors" : "People"}
+        title="People"
         sub={`${activeCompany.name} accounts${maxUsers ? ` · ${counts?.users ?? items.length} of ${maxUsers}` : ""}`}
       >
+        <DownloadButton
+          path={`/companies/${companyId}/users/export.pdf`}
+          filename="people-export.pdf"
+          label="Download PDF"
+          className="btn subtle"
+        />
         <button type="button" className="btn primary" onClick={() => { setEditing(null); setFormOpen(true); }}>
-          <Icon name="plus" size={16} /> {roles.length === 1 ? "Add auditor" : "Add account"}
+          <Icon name="plus" size={16} /> Add account
         </button>
       </PageHead>
 
@@ -212,10 +254,10 @@ export default function People() {
         <div className="panel-head">
           <div>
             <h3>Login accounts</h3>
-            <p>{roleKey === "COMPANY_MANAGER" || !isPlatform ? "Company managers can create and manage auditors only." : "Company managers and auditors."}</p>
+            <p>Company managers and auditors, managed by the provider team.</p>
           </div>
         </div>
-        {list.loading ? <LoadingPanel label="Loading accounts…" /> : list.error ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
+        {list.loading && !list.data ? <LoadingPanel label="Loading accounts…" /> : list.error && !list.data ? <ErrorPanel error={list.error} onRetry={list.reload} /> : (
           <div className="table-wrap">
             <table className="data">
               <thead>
@@ -252,6 +294,7 @@ export default function People() {
                         <button type="button" className="btn sm subtle" onClick={() => { setEditing(u); setFormOpen(true); }}>Edit</button>
                         <button type="button" className="btn sm ghost" onClick={() => resetPassword(u)}>Reset password</button>
                         <button type="button" className="btn sm ghost" onClick={() => toggleActive(u)}>{u.isActive ? "Deactivate" : "Activate"}</button>
+                        <button type="button" className="btn sm danger ghost" onClick={() => deleteAccount(u)}>Delete</button>
                       </div>
                     </td>
                   </tr>

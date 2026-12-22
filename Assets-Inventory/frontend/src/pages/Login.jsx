@@ -3,7 +3,7 @@ import { useApp } from "../context.jsx";
 import { Icon } from "../ui.jsx";
 
 export default function Login() {
-  const { signIn, loginError, theme, toggleTheme } = useApp();
+  const { signIn, loginError, loginNotice, theme, toggleTheme } = useApp();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -12,14 +12,14 @@ export default function Login() {
   const submit = async (e) => {
     e.preventDefault();
     setError("");
-    const user = username.trim();
-    if (!user || !password) {
-      setError("Username and password are required.");
+    const identifier = username.trim();
+    if (!identifier || !password) {
+      setError("Username or email and password are required.");
       return;
     }
     setBusy(true);
     try {
-      await signIn({ username: user, password });
+      await signIn({ username: identifier, password });
     } catch (err) {
       setError(err?.message || "Sign in failed");
     } finally {
@@ -29,6 +29,15 @@ export default function Login() {
 
   return (
     <div className="login-view">
+      <button
+        type="button"
+        className="btn subtle icon login-theme-toggle"
+        onClick={toggleTheme}
+        title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+        aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+      >
+        <Icon name={theme === "light" ? "moon" : "sun"} size={18} />
+      </button>
       <section className="login-art" aria-label="AssetFlow">
         <div className="login-brand">
           <span className="brand-plate">
@@ -66,30 +75,29 @@ export default function Login() {
       </section>
       <section className="login-panel">
         <form className="login-card" onSubmit={submit} noValidate>
-          <div className="login-card-top">
-            <button
-              type="button"
-              className="btn icon ghost"
-              onClick={toggleTheme}
-              title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-              aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-            >
-              <Icon name={theme === "light" ? "moon" : "sun"} size={18} />
-            </button>
-          </div>
           <p className="eyebrow">WELCOME BACK</p>
           <h2>Sign in</h2>
-          <p className="muted small">Use the username and password provided by your platform administrator.</p>
+          <p className="muted small">Use your username or email and the password provided by your platform administrator.</p>
+          {loginNotice ? (
+            <div className="notice info login-notice" role="status">
+              {loginNotice}
+            </div>
+          ) : null}
           <div className="field">
-            <label htmlFor="loginUsername">Username</label>
+            <label htmlFor="loginUsername">Username or email</label>
             <input
               id="loginUsername"
               name="username"
               type="text"
               autoComplete="username"
-              placeholder="Your username"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="Your username or email"
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={(e) => {
+                setUsername(e.target.value);
+                if (error) setError("");
+              }}
               required
             />
           </div>
@@ -102,7 +110,10 @@ export default function Login() {
               autoComplete="current-password"
               placeholder="Your password"
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error) setError("");
+              }}
               required
             />
           </div>
@@ -113,7 +124,7 @@ export default function Login() {
             {busy ? "Signing in…" : "Sign in"} <Icon name="chevron" size={16} />
           </button>
           <p className="login-help">
-            Sign in with your username and password. If the same username exists in two companies, you will be asked for the company code.
+            Sign in with your username or email address and your password. No company code is needed.
           </p>
         </form>
       </section>

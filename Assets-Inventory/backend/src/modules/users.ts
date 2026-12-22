@@ -13,10 +13,13 @@ import { authorizeCompany, type AccessContext } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
 import { badRequest, conflict, forbidden, notFound } from "../lib/errors.ts";
 import { ah, body, uuidParam } from "../lib/http.ts";
+import { findCompanyLocation } from "../lib/locations.ts";
 import { generateTempPassword, hashPassword } from "../lib/password.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { serializeUser } from "../lib/serializers.ts";
-import { requireAuth, requirePermission } from "../middleware/auth.ts";
+import { attachmentHeaders } from "../lib/tabular.ts";
+import { generatePeoplePdf } from "../lib/pdf.ts";
+import { requireAuth, requirePermission, requirePlatform } from "../middleware/auth.ts";
 
 const COMPANY_ROLES = ["COMPANY_MANAGER", "COMPANY_AUDITOR"] as const;
 type CompanyRoleKey = (typeof COMPANY_ROLES)[number];
@@ -29,15 +32,11 @@ function actorAudit(actor: AccessContext) {
   return { userId: actor.userId, name: actor.name, roleKey: actor.roleKey };
 }
 
-/** Can the caller create/manage this role in a company? */
+/** Company accounts are provisioned and managed by the provider/platform team only. */
 function assertCanManageRole(actor: AccessContext, targetRole: string): void {
-  if (actor.roleKey === "COMPANY_MANAGER") {
-    if (targetRole !== "COMPANY_AUDITOR") {
-      throw forbidden("Company managers can only create and manage auditor accounts.", "ROLE_NOT_ALLOWED");
-    }
-    return;
+  if (!actor.isPlatform) {
+    throw forbidden("Company accounts are managed by the provider team only.", "PLATFORM_ONLY");
   }
-  if (!actor.isPlatform) throw forbidden("You do not have permission to do this.", "FORBIDDEN");
   const creatable = CREATABLE_ROLE_KEYS[actor.roleKey] || [];
   if (!creatable.includes(targetRole as RoleKey) || !isCompanyRole(targetRole)) {
     throw forbidden(`Your role cannot create or manage ${targetRole} accounts.`, "ROLE_NOT_ALLOWED");
@@ -53,14 +52,13 @@ async function findCompanyRole(tx: Db, companyId: string, key: CompanyRoleKey): 
 async function validateLocationIds(tx: Db, companyId: string, ids: string[] | undefined): Promise<string[]> {
   if (!ids || !ids.length) return [];
   const unique = [...new Set(ids)];
-  const found = await tx.location.findMany({
-    where: { companyId, id: { in: unique } },
-    select: { id: true },
-  });
-  if (found.length !== unique.length) {
-    throw badRequest("One or more locations do not belong to this company.", "LOCATION_NOT_FOUND", {
-      field: "locationIds",
-    });
+  for (const locationId of unique) {
+    const found = await findCompanyLocation(tx, companyId, locationId);
+    if (!found) {
+      throw badRequest("One or more locations do not belong to this company.", "LOCATION_NOT_FOUND", {
+        field: "locationIds",
+      });
+    }
   }
   return unique;
 }
@@ -77,7 +75,7 @@ async function loadManagedUser(
     where: { id: userId },
     include: { role: true, userLocations: true },
   });
-  if (!user || user.userType !== "COMPANY" || !user.companyId) throw notFound("Account not found.");
+  if (!user || user.deletedAt || user.userType !== "COMPANY" || !user.companyId) throw notFound("Account not found.");
   if (companyIdParam && user.companyId !== companyIdParam) throw notFound("Account not found.");
   await authorizeCompany(tx, actor, user.companyId);
   if (!isCompanyRole(user.role.key)) throw notFound("Account not found.");
@@ -94,8 +92,8 @@ export function usersRouter(): Router {
   router.use(requireAuth);
   // Scope the permission guard to account routes so this router can be mounted at /api/v1
   // without affecting unrelated endpoints.
-  router.use("/companies/:companyId/users", requirePermission("users_manage"));
-  router.use("/users", requirePermission("users_manage"));
+  router.use("/companies/:companyId/users", requirePlatform, requirePermission("users_manage"));
+  router.use("/users", requirePlatform, requirePermission("users_manage"));
 
   router.get(
     "/companies/:companyId/users",
@@ -107,7 +105,7 @@ export function usersRouter(): Router {
         const where: Prisma.UserWhereInput = {
           companyId,
           userType: "COMPANY",
-          ...(actor.roleKey === "COMPANY_MANAGER" ? { role: { key: "COMPANY_AUDITOR" } } : {}),
+          deletedAt: null,
         };
         const users = await tx.user.findMany({
           where,
@@ -117,6 +115,51 @@ export function usersRouter(): Router {
         return users.map((u) => serializeUser(u, u.userLocations.map((l) => l.locationId)));
       });
       res.json({ items });
+    }),
+  );
+
+  router.get(
+    "/companies/:companyId/users/export.pdf",
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const result = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const [users, locations] = await Promise.all([
+          tx.user.findMany({
+            where: { companyId: company.id, userType: "COMPANY", deletedAt: null },
+            include: { role: true, userLocations: true },
+            orderBy: [{ name: "asc" }, { id: "asc" }],
+          }),
+          tx.location.findMany({
+            where: { companyId: company.id, deletedAt: null },
+            select: { id: true, code: true },
+          }),
+        ]);
+        return { companyName: company.name, users, locations };
+      });
+      const locationCodes = new Map(result.locations.map((l) => [l.id, l.code]));
+      const generatedAt = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
+      const buffer = await generatePeoplePdf({
+        companyName: result.companyName,
+        generatedAt,
+        rows: result.users.map((u) => {
+          const ids = u.userLocations.map((l) => l.locationId);
+          const scope = ids.length
+            ? ids.map((id) => locationCodes.get(id) || "Location").join(", ")
+            : "All locations";
+          return {
+            name: u.name,
+            username: u.username,
+            email: u.email || "",
+            role: u.role.name,
+            status: u.isActive ? "Active" : "Inactive",
+            locationScope: scope,
+          };
+        }),
+      });
+      res.set(attachmentHeaders("people-export.pdf", "application/pdf"));
+      res.send(buffer);
     }),
   );
 
@@ -132,19 +175,27 @@ export function usersRouter(): Router {
       }
       assertCanManageRole(actor, targetRole);
       const username = input.username.trim().toLowerCase();
-      const tempPassword = generateTempPassword(14);
-      const passwordHash = await hashPassword(tempPassword);
+      const assignedPassword = input.password;
+      const passwordHash = await hashPassword(assignedPassword);
 
       const result = await withScopedDb(actor, async (tx) => {
         const company = await authorizeCompany(tx, actor, companyId);
         const role = await findCompanyRole(tx, company.id, targetRole);
-        const count = await tx.user.count({ where: { companyId: company.id } });
+        const count = await tx.user.count({ where: { companyId: company.id, deletedAt: null } });
         if (count >= company.maxUsers) {
           throw conflict("This company has reached its account limit.", "USER_LIMIT");
         }
+        const usernameClash = await tx.user.findFirst({
+          where: { username, deletedAt: null },
+          select: { id: true },
+        });
+        if (usernameClash) throw conflict("That username is already used. Choose another username.", "USERNAME_TAKEN");
         const loginKey = `${company.code.toUpperCase()}:${username}`;
-        const clash = await tx.user.findUnique({ where: { loginKey } });
-        if (clash) throw conflict("That username is already used in this company.", "USERNAME_TAKEN");
+        const clash = await tx.user.findFirst({
+          where: { loginKey: { equals: loginKey, mode: "insensitive" }, deletedAt: null },
+          select: { id: true },
+        });
+        if (clash) throw conflict("That username is already used. Choose another username.", "USERNAME_TAKEN");
         const locationIds = await validateLocationIds(tx, company.id, input.locationIds);
         const user = await tx.user.create({
           data: {
@@ -179,7 +230,7 @@ export function usersRouter(): Router {
       res.status(201).json({
         ...result.user,
         companyCode: result.companyCode,
-        temp_password: tempPassword,
+        temp_password: assignedPassword,
       });
     }),
   );
@@ -201,6 +252,33 @@ export function usersRouter(): Router {
         roleId = role.id;
       }
 
+      let username = user.username;
+      let loginKey = user.loginKey;
+      if (input.username !== undefined) {
+        const nextUsername = input.username.trim().toLowerCase();
+        if (nextUsername !== user.username) {
+          const usernameClash = await tx.user.findFirst({
+            where: { username: nextUsername, deletedAt: null, id: { not: user.id } },
+            select: { id: true },
+          });
+          const nextLoginKey = `${company.code.toUpperCase()}:${nextUsername}`;
+          const loginClash = await tx.user.findFirst({
+            where: { loginKey: { equals: nextLoginKey, mode: "insensitive" }, deletedAt: null, id: { not: user.id } },
+            select: { id: true },
+          });
+          if (usernameClash || loginClash) {
+            throw conflict("That username is already used. Choose another username.", "USERNAME_TAKEN");
+          }
+          username = nextUsername;
+          loginKey = nextLoginKey;
+        }
+      }
+
+      let passwordHash: string | undefined;
+      if (input.password !== undefined) {
+        passwordHash = await hashPassword(input.password);
+      }
+
       const willBeActive = input.isActive !== undefined ? input.isActive : user.isActive;
       const willBeManager = role.key === "COMPANY_MANAGER";
       if (user.role.key === "COMPANY_MANAGER" && (input.isActive === false || !willBeManager)) {
@@ -209,6 +287,7 @@ export function usersRouter(): Router {
             companyId,
             id: { not: user.id },
             isActive: true,
+            deletedAt: null,
             role: { key: "COMPANY_MANAGER" },
           },
         });
@@ -238,10 +317,12 @@ export function usersRouter(): Router {
           ...(input.email !== undefined ? { email: input.email ?? null } : {}),
           ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
           ...(roleId !== user.roleId ? { roleId } : {}),
+          ...(loginKey !== user.loginKey ? { username, loginKey } : {}),
+          ...(passwordHash !== undefined ? { passwordHash, mustChangePassword: true } : {}),
         },
         include: { role: true, userLocations: true },
       });
-      if (willBeActive === false) {
+      if (willBeActive === false || passwordHash !== undefined) {
         await tx.refreshToken.updateMany({
           where: { userId: user.id, revokedAt: null },
           data: { revokedAt: new Date() },
@@ -253,14 +334,16 @@ export function usersRouter(): Router {
         action: "user_updated",
         entityType: "user",
         entityId: user.id,
-        entityLabel: user.username,
+        entityLabel: username,
         summary: `Updated account ${updated.name}`,
         details: {
           name: input.name,
+          username: input.username,
           email: input.email,
           roleKey: input.roleKey,
           isActive: input.isActive,
           locationIds: input.locationIds,
+          passwordChanged: passwordHash !== undefined,
         },
       });
       return payload(updated);
@@ -281,6 +364,65 @@ export function usersRouter(): Router {
     ah(async (req, res) => {
       const updated = await updateUser(req);
       res.json(updated);
+    }),
+  );
+
+  async function deleteUser(req: Request, companyIdParam?: string) {
+    const actor = req.actor!;
+    const userId = uuidParam(req.params.id, "Account");
+    await withScopedDb(actor, async (tx) => {
+      const { user, companyId } = await loadManagedUser(tx, actor, userId, companyIdParam);
+      if (user.role.key === "COMPANY_MANAGER") {
+        const otherManagers = await tx.user.count({
+          where: {
+            companyId,
+            id: { not: user.id },
+            isActive: true,
+            deletedAt: null,
+            role: { key: "COMPANY_MANAGER" },
+          },
+        });
+        if (otherManagers === 0) {
+          throw conflict("The last active company manager cannot be deleted.", "LAST_MANAGER");
+        }
+      }
+      const now = new Date();
+      await tx.user.update({
+        where: { id: user.id },
+        data: { deletedAt: now, isActive: false },
+      });
+      await tx.userLocation.deleteMany({ where: { userId: user.id } });
+      await tx.refreshToken.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      await writeAudit(tx, {
+        companyId,
+        actor: actorAudit(actor),
+        action: "user_deleted",
+        entityType: "user",
+        entityId: user.id,
+        entityLabel: user.username,
+        summary: `Deleted account ${user.name}`,
+        details: { roleKey: user.role.key },
+      });
+    });
+  }
+
+  router.delete(
+    "/companies/:companyId/users/:id",
+    ah(async (req, res) => {
+      const companyId = uuidParam(req.params.companyId, "Company");
+      await deleteUser(req, companyId);
+      res.status(204).send();
+    }),
+  );
+
+  router.delete(
+    "/users/:id",
+    ah(async (req, res) => {
+      await deleteUser(req);
+      res.status(204).send();
     }),
   );
 

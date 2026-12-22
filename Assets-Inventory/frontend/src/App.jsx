@@ -1,24 +1,28 @@
 /* Application root: boot/login/force-password phases, authenticated shell,
    company switcher, hash routing and the public QR landing route. */
-import { useEffect, useState } from "react";
+import { Component, Suspense, lazy, useEffect, useState } from "react";
 import { api, loadToken, setToken } from "./api.js";
 import { useApp } from "./context.jsx";
 import { getNav } from "./nav.js";
 import { Icon, Modal, initials } from "./ui.jsx";
+import { LoadingPanel } from "./backend-ui.jsx";
 import Login from "./pages/Login.jsx";
 import ForcePassword from "./pages/ForcePassword.jsx";
-import Companies from "./pages/Companies.jsx";
-import Assets from "./pages/Assets.jsx";
-import Movements from "./pages/Movements.jsx";
-import Holders from "./pages/Holders.jsx";
-import People from "./pages/People.jsx";
-import Setup from "./pages/Setup.jsx";
-import Reports from "./pages/Reports.jsx";
-import Activity from "./pages/Activity.jsx";
-import ImportPage from "./pages/Import.jsx";
-import ProviderTeam from "./pages/ProviderTeam.jsx";
-import PlatformReports from "./pages/PlatformReports.jsx";
-import PlatformActivity from "./pages/PlatformActivity.jsx";
+
+/* Workspace pages are split into their own chunks and loaded on demand. */
+const Companies = lazy(() => import("./pages/Companies.jsx"));
+const Assets = lazy(() => import("./pages/Assets.jsx"));
+const Movements = lazy(() => import("./pages/Movements.jsx"));
+const Holders = lazy(() => import("./pages/Holders.jsx"));
+const People = lazy(() => import("./pages/People.jsx"));
+const Setup = lazy(() => import("./pages/Setup.jsx"));
+const Reports = lazy(() => import("./pages/Reports.jsx"));
+const Activity = lazy(() => import("./pages/Activity.jsx"));
+const ImportPage = lazy(() => import("./pages/Import.jsx"));
+const ProviderTeam = lazy(() => import("./pages/ProviderTeam.jsx"));
+const Locations = lazy(() => import("./pages/Locations.jsx"));
+const PlatformReports = lazy(() => import("./pages/PlatformReports.jsx"));
+const PlatformActivity = lazy(() => import("./pages/PlatformActivity.jsx"));
 
 const PAGE_MODULES = {
   companies: Companies,
@@ -31,9 +35,60 @@ const PAGE_MODULES = {
   reports: Reports,
   activity: Activity,
   "provider-team": ProviderTeam,
+  locations: Locations,
   "platform-reports": PlatformReports,
   "platform-activity": PlatformActivity,
 };
+
+/* ---------------- error boundary ---------------- */
+
+class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch() {
+    /* The fallback below is the user-facing surface; avoid noisy console logging. */
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    const message = this.state.error?.message || "An unexpected error occurred.";
+    const reload = () => window.location.reload();
+    if (this.props.full) {
+      return (
+        <div className="login-view login-booting">
+          <section className="login-panel">
+            <div className="login-card">
+              <p className="eyebrow">SOMETHING WENT WRONG</p>
+              <h2>This screen could not be displayed</h2>
+              <p className="muted small">{message}</p>
+              <button type="button" className="btn primary block spaced-top" onClick={reload}>
+                Reload
+              </button>
+            </div>
+          </section>
+        </div>
+      );
+    }
+    return (
+      <div className="panel">
+        <div className="empty">
+          <div className="empty-title">This page hit an error</div>
+          <p>{message}</p>
+          <button type="button" className="btn primary" onClick={reload}>
+            Reload page
+          </button>
+        </div>
+      </div>
+    );
+  }
+}
 
 /* ---------------- account modal ---------------- */
 
@@ -318,7 +373,11 @@ function Shell() {
         </header>
 
         <main className="page" id="main" tabIndex={-1}>
-          <PageComp key={`${page}:${activeCompany?.id || "none"}`} />
+          <ErrorBoundary key={`${page}:${activeCompany?.id || "none"}`}>
+            <Suspense fallback={<LoadingPanel label="Loading page…" />}>
+              <PageComp />
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 
@@ -385,8 +444,7 @@ function QrLanding({ publicId }) {
               <p className="eyebrow">FOUND ASSET</p>
               <h2>{state.data.company?.name || "Company asset"}</h2>
               <p className="muted small">
-                This asset belongs to {state.data.company?.name || "the company shown"}.
-                {state.data.providerContact ? ` Please contact ${state.data.providerContact}.` : " Please contact the provider."}
+                This asset belongs to {state.data.company?.name || "the company shown"}. Please contact the provider.
               </p>
             </>
           ) : (
@@ -396,6 +454,43 @@ function QrLanding({ publicId }) {
               <p className="muted small">{state.error?.message || "This QR code does not match an asset."}</p>
             </>
           )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/* ---------------- connection retry ---------------- */
+
+function ConnectionScreen() {
+  const { bootError, boot } = useApp();
+  useEffect(() => {
+    const retry = () => boot();
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [boot]);
+  return (
+    <div className="login-view login-booting">
+      <section className="login-panel">
+        <div className="login-card">
+          <div className="login-brand">
+            <span className="brand-plate">
+              <img src="/cyruslogo.png" alt="Cyrus Information Technologies" className="brand-logo" />
+            </span>
+            <span>
+              <b>AssetFlow</b>
+              <small>Connection problem</small>
+            </span>
+          </div>
+          <p className="eyebrow">TRY AGAIN</p>
+          <h2>We couldn&apos;t load your workspace</h2>
+          <p className="muted small">
+            {bootError || "Check your internet connection and try again."} Your sign-in is kept, so you will not need to enter your
+            password again.
+          </p>
+          <button type="button" className="btn primary block spaced-top" onClick={() => boot()}>
+            Try again <Icon name="chevron" size={16} />
+          </button>
         </div>
       </section>
     </div>
@@ -428,6 +523,7 @@ function AppRoot() {
       </div>
     );
   }
+  if (phase === "offline") return <ConnectionScreen />;
   if (phase === "force") return <ForcePassword />;
   if (phase === "login") return <Login />;
   return <Shell />;
@@ -435,6 +531,16 @@ function AppRoot() {
 
 export default function App() {
   const match = window.location.pathname.match(/^\/q\/([A-Za-z0-9_-]{6,64})\/?$/);
-  if (match) return <QrLanding publicId={match[1]} />;
-  return <AppRoot />;
+  if (match) {
+    return (
+      <ErrorBoundary full>
+        <QrLanding publicId={match[1]} />
+      </ErrorBoundary>
+    );
+  }
+  return (
+    <ErrorBoundary full>
+      <AppRoot />
+    </ErrorBoundary>
+  );
 }

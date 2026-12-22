@@ -31,11 +31,14 @@ export default function Reports() {
 
   const companyParam = isPlatform ? { companyId } : {};
   const summary = useApi(
-    () => (companyId ? api(`/reports/summary${qs(companyParam)}`) : Promise.resolve(null)),
+    (signal) => (companyId ? api(`/reports/summary${qs(companyParam)}`, { signal }) : Promise.resolve(null)),
     [companyId, isPlatform],
   );
   const warranty = useApi(
-    () => (companyId ? api(`/reports/warranty${qs({ ...companyParam, state: warrantyState, page: warrantyPage, pageSize: 50 })}`) : Promise.resolve(null)),
+    (signal) =>
+      companyId
+        ? api(`/reports/warranty${qs({ ...companyParam, state: warrantyState, page: warrantyPage, pageSize: 50 })}`, { signal })
+        : Promise.resolve(null),
     [companyId, isPlatform, warrantyState, warrantyPage],
   );
 
@@ -64,12 +67,12 @@ export default function Reports() {
         {can("export") ? (
           <>
             <DownloadButton path={`/reports/summary.xlsx${exportQs}`} filename="company-summary.xlsx" label="Summary XLSX" className="btn subtle" />
-            <DownloadButton path={`/reports/warranty.xlsx${exportQs}`} filename="warranty-report.xlsx" label="Warranty XLSX" className="btn subtle" />
+            <DownloadButton path={`/reports/summary.pdf${exportQs}`} filename="company-summary.pdf" label="Summary PDF" className="btn subtle" />
           </>
         ) : null}
       </PageHead>
 
-      {summary.loading && !s ? <LoadingPanel label="Building report…" /> : summary.error ? <ErrorPanel error={summary.error} onRetry={summary.reload} /> : s ? (
+      {summary.loading && !s ? <LoadingPanel label="Building report…" /> : summary.error && !s ? <ErrorPanel error={summary.error} onRetry={summary.reload} /> : s ? (
         <>
           <div className="kpi-grid">
             <Kpi label="Assets" value={s.totals.assets} foot={`${s.limits.usage.assets} of ${s.limits.maxAssets} plan slots used`} iconName="assets" tone="tone-blue" />
@@ -86,7 +89,17 @@ export default function Reports() {
 
           <div className="grid-2">
             <section className="panel">
-              <div className="panel-head"><div><h3>By location</h3><p>Where the register sits today</p></div></div>
+              <div className="panel-head">
+                <div><h3>By location</h3><p>Where the register sits today</p></div>
+                {can("export") ? (
+                  <DownloadButton
+                    path={`/reports/locations.pdf${exportQs}`}
+                    filename="assets-by-location.pdf"
+                    label="PDF"
+                    className="btn subtle sm"
+                  />
+                ) : null}
+              </div>
               <div className="table-wrap">
                 <table className="data compact">
                   <thead><tr><th>Location</th><th>Code</th><th>Assets</th></tr></thead>
@@ -146,9 +159,17 @@ export default function Reports() {
             <select className="select" value={warrantyState} onChange={(e) => { setWarrantyState(e.target.value); setWarrantyPage(1); }} aria-label="Warranty state">
               {WARRANTY_STATES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
+            {can("export") ? (
+              <DownloadButton
+                path={`/reports/warranty.pdf${qs({ ...companyParam, state: warrantyState })}`}
+                filename="warranty-watch.pdf"
+                label="PDF"
+                className="btn subtle sm"
+              />
+            ) : null}
           </div>
         </div>
-        {warranty.loading && !w ? <LoadingPanel label="Loading warranty report…" /> : warranty.error ? <ErrorPanel error={warranty.error} onRetry={warranty.reload} /> : w ? (
+        {warranty.loading && !w ? <LoadingPanel label="Loading warranty report…" /> : warranty.error && !w ? <ErrorPanel error={warranty.error} onRetry={warranty.reload} /> : w ? (
           <div className="table-wrap">
             <table className="data">
               <thead><tr><th>Asset</th><th>Type</th><th>Location</th><th>Holder</th><th>Status</th><th>Condition</th><th>Warranty ends</th><th>State</th></tr></thead>

@@ -44,9 +44,20 @@ enum MovementType {
   UNASSIGNED
 }
 
+enum AssetTypeFieldType {
+  TEXT
+  NUMBER
+  DATE
+  SELECT
+  BOOLEAN
+}
+
 model Company {
   id                 String        @id @default(uuid()) @db.Uuid
-  code               String        @unique
+  /// Case-insensitive uniqueness for live companies is enforced by the partial
+  /// unique index "companies_code_ci_key" (WHERE "deletedAt" IS NULL), so a
+  /// soft-deleted company code can be reused by a fresh company.
+  code               String
   name               String
   status             CompanyStatus @default(ACTIVE)
   assetNumberPattern String        @default("{COMPANY}/{CAT}/{TYPE}{SEQ:3}")
@@ -55,7 +66,7 @@ model Company {
   maxUsers           Int           @default(25)
   maxAssets          Int           @default(500)
   maxLocations       Int           @default(5)
-  providerContact    String?
+  deletedAt          DateTime?
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
@@ -71,6 +82,8 @@ model Company {
   movements          AssetMovement[]     @relation("MovementCompany")
   conditionLogs      AssetConditionLog[]
 
+  @@index([deletedAt])
+  @@index([deletedAt, name])
   @@map("companies")
 }
 
@@ -79,7 +92,10 @@ model User {
   companyId          String?    @db.Uuid
   roleId             String     @db.Uuid
   userType           UserType
-  loginKey           String     @unique
+  /// Case-insensitive uniqueness for live accounts is enforced by the partial
+  /// unique index "users_login_key_ci_key" (WHERE "deletedAt" IS NULL), so a
+  /// soft-deleted account's login key can be reused.
+  loginKey           String
   username           String
   name               String
   email              String?
@@ -87,6 +103,7 @@ model User {
   isActive           Boolean    @default(true)
   mustChangePassword Boolean    @default(false)
   lastLoginAt        DateTime?
+  deletedAt          DateTime?
   createdAt          DateTime   @default(now())
   updatedAt          DateTime   @updatedAt
 
@@ -103,6 +120,7 @@ model User {
 
   @@index([companyId])
   @@index([roleId])
+  @@index([deletedAt])
   @@map("users")
 }
 
@@ -210,6 +228,10 @@ model RefreshToken {
   @@map("refresh_tokens")
 }
 
+/// Company-owned location. Each company has its own location rows, so codes and
+/// names such as "HQ" / "Head Office" can repeat across different companies.
+/// Per-company case-insensitive uniqueness for active rows is enforced by the
+/// partial unique index "locations_company_code_ci_key" (see migration).
 model Location {
   id            String          @id @default(uuid()) @db.Uuid
   companyId     String          @db.Uuid
@@ -217,6 +239,7 @@ model Location {
   name          String
   address       String?
   isActive      Boolean         @default(true)
+  deletedAt     DateTime?
   createdAt     DateTime        @default(now())
   updatedAt     DateTime        @updatedAt
   company       Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
@@ -225,8 +248,8 @@ model Location {
   movementsFrom AssetMovement[] @relation("MovementFromLocation")
   movementsTo   AssetMovement[] @relation("MovementToLocation")
 
-  @@unique([companyId, code])
   @@index([companyId])
+  @@index([deletedAt])
   @@map("locations")
 }
 
@@ -247,18 +270,39 @@ model AssetCategory {
 }
 
 model AssetType {
-  id         String        @id @default(uuid()) @db.Uuid
-  categoryId String        @db.Uuid
+  id         String           @id @default(uuid()) @db.Uuid
+  categoryId String           @db.Uuid
   code       String
   name       String
-  createdAt  DateTime      @default(now())
-  updatedAt  DateTime      @updatedAt
-  category   AssetCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+  category   AssetCategory    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   assets     Asset[]
+  fields     AssetTypeField[]
 
   @@unique([categoryId, code])
   @@index([categoryId])
   @@map("asset_types")
+}
+
+model AssetTypeField {
+  id         String             @id @default(uuid()) @db.Uuid
+  typeId     String             @db.Uuid
+  label      String
+  key        String
+  fieldType  AssetTypeFieldType @default(TEXT)
+  options    String[]           @default([])
+  isRequired Boolean            @default(false)
+  sortOrder  Int                @default(0)
+  archivedAt DateTime?
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+  type       AssetType          @relation(fields: [typeId], references: [id], onDelete: Cascade)
+
+  @@unique([typeId, key])
+  @@index([typeId])
+  @@index([typeId, sortOrder])
+  @@map("asset_type_fields")
 }
 
 model NumberSeries {
@@ -288,6 +332,7 @@ model Holder {
 
   @@index([companyId])
   @@index([companyId, name])
+  @@index([companyId, isActive, name])
   @@map("holders")
 }
 
@@ -305,6 +350,7 @@ model Asset {
   model              String?
   serialNumber       String?
   specifications     String?
+  customFields       Json?
   supplier           String?
   purchaseDate       DateTime?         @db.Date
   hasWarranty        Boolean           @default(false)
@@ -338,6 +384,17 @@ model Asset {
   @@index([condition])
   @@index([warrantyEnd])
   @@index([deletedAt])
+  @@index([companyId, deletedAt, assetNumber])
+  @@index([companyId, deletedAt, name])
+  @@index([companyId, deletedAt, createdAt])
+  @@index([companyId, deletedAt, updatedAt])
+  @@index([companyId, deletedAt, status])
+  @@index([companyId, deletedAt, condition])
+  @@index([companyId, deletedAt, warrantyEnd])
+  @@index([companyId, locationId, deletedAt, assetNumber])
+  @@index([companyId, typeId])
+  @@index([companyId, holderId])
+  @@index([companyId, hasWarranty, warrantyEnd])
   @@map("assets")
 }
 
@@ -386,6 +443,8 @@ model AssetMovement {
 
   @@index([companyId, occurredAt])
   @@index([assetId, occurredAt])
+  @@index([companyId, occurredAt(sort: Desc), createdAt(sort: Desc)])
+  @@index([companyId, type, occurredAt(sort: Desc)])
   @@map("asset_movements")
 }
 
@@ -426,5 +485,8 @@ model AuditLog {
   @@index([companyId, createdAt])
   @@index([action])
   @@index([entityType, entityId])
+  @@index([companyId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([companyId, action, createdAt(sort: Desc)])
+  @@index([companyId, actorRole, createdAt(sort: Desc)])
   @@map("audit_logs")
 }
