@@ -173,7 +173,7 @@ async function createCompanyFeatures(tx: Db, companyId: string): Promise<void> {
 
 async function companyCounts(tx: Db, companyId: string) {
   const [users, assets, locations, holders] = await Promise.all([
-    tx.user.count({ where: { companyId } }),
+    tx.user.count({ where: { companyId, deletedAt: null } }),
     tx.asset.count({ where: { companyId, deletedAt: null } }),
     countCompanyLocations(tx, companyId),
     tx.holder.count({ where: { companyId } }),
@@ -240,7 +240,7 @@ export function companiesRouter(): Router {
             include: {
               _count: {
                 select: {
-                  users: true,
+                  users: { where: { deletedAt: null } },
                   assets: { where: { deletedAt: null } },
                   locations: { where: { deletedAt: null } },
                   holders: true,

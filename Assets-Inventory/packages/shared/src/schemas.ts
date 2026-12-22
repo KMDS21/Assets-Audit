@@ -183,13 +183,16 @@ export const userCreateSchema = z.object({
   name: requiredText("Name", 160),
   username: requiredCode("Username", 80),
   email: z.preprocess(emptyToUndefined, z.string().trim().email("Invalid email.").max(200).optional()),
+  password: z.string().min(8, "Password must be at least 8 characters.").max(200),
   roleKey: z.string().transform((s) => s.toUpperCase()).pipe(z.enum(ROLE_KEYS)),
   locationIds: z.array(uuidSchema).max(200).optional(),
 });
 
 export const userUpdateSchema = z.object({
   name: z.string().trim().min(1).max(160).optional(),
+  username: requiredCode("Username", 80).optional(),
   email: z.preprocess(emptyToUndefined, z.string().trim().email("Invalid email.").max(200).nullable().optional()),
+  password: z.preprocess(emptyToUndefined, z.string().min(8, "Password must be at least 8 characters.").max(200).optional()),
   roleKey: z
     .string()
     .transform((s) => s.toUpperCase())

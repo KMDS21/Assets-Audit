@@ -191,7 +191,7 @@ export async function computeCompanySummary(
     listCompanyLocations(tx, company.id),
     tx.assetCategory.findMany({ where: { companyId: company.id }, orderBy: { code: "asc" } }),
     tx.holder.count({ where: { companyId: company.id } }),
-    tx.user.count({ where: { companyId: company.id } }),
+    tx.user.count({ where: { companyId: company.id, deletedAt: null } }),
     tx.asset.count({ where: { companyId: company.id, deletedAt: null } }),
     countCompanyLocations(tx, company.id),
     canSeeAssets

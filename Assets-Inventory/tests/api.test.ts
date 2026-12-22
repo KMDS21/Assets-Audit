@@ -328,13 +328,13 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     const tempCm = await auth(
       request(app).post(`/api/v1/companies/${state.companyA!.id}/users`),
       providerToken,
-    ).send({ name: "Location Test Manager", username: `lcm${suffix.toLowerCase()}`, roleKey: "COMPANY_MANAGER" });
+    ).send({ name: "Location Test Manager", username: `lcm${suffix.toLowerCase()}`, password: "LocationPass123!", roleKey: "COMPANY_MANAGER" });
     assert.equal(tempCm.status, 201, JSON.stringify(tempCm.body));
     const tempCmSession = await login(app, state.companyA!.code, `lcm${suffix.toLowerCase()}`, tempCm.body.temp_password);
     const tempAuditor = await auth(
       request(app).post(`/api/v1/companies/${state.companyA!.id}/users`),
       providerToken,
-    ).send({ name: "Location Test Auditor", username: `lau${suffix.toLowerCase()}`, roleKey: "COMPANY_AUDITOR" });
+    ).send({ name: "Location Test Auditor", username: `lau${suffix.toLowerCase()}`, password: "LocationPass123!", roleKey: "COMPANY_AUDITOR" });
     assert.equal(tempAuditor.status, 201, JSON.stringify(tempAuditor.body));
     const tempAuditorSession = await login(
       app,
@@ -512,10 +512,11 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
       name: "Company Manager Alpha",
       username: usernameA,
       email: emailA,
+      password: "ManagerPass123!",
       roleKey: "COMPANY_MANAGER",
     });
     assert.equal(managerA.status, 201, JSON.stringify(managerA.body));
-    assert.ok(managerA.body.temp_password);
+    assert.equal(managerA.body.temp_password, "ManagerPass123!");
     state.managerA = await login(app, state.companyA!.code, usernameA, managerA.body.temp_password);
 
     // Username or email can sign in without a company code.
@@ -544,7 +545,7 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     const auditor = await auth(
       request(app).post(`/api/v1/companies/${state.companyA!.id}/users`),
       token,
-    ).send({ name: "Auditor Alpha", username: usernameAuditor, roleKey: "COMPANY_AUDITOR" });
+    ).send({ name: "Auditor Alpha", username: usernameAuditor, password: "AuditorPass123!", roleKey: "COMPANY_AUDITOR" });
     assert.equal(auditor.status, 201, JSON.stringify(auditor.body));
     state.auditorA = await login(app, state.companyA!.code, usernameAuditor, auditor.body.temp_password);
 
@@ -552,6 +553,7 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     const managerB = await auth(request(app).post(`/api/v1/companies/${state.companyB!.id}/users`), token).send({
       name: "Company Manager Beta",
       username: usernameB,
+      password: "ManagerPass123!",
       roleKey: "COMPANY_MANAGER",
     });
     assert.equal(managerB.status, 201, JSON.stringify(managerB.body));
@@ -562,6 +564,7 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     const auditorB = await auth(request(app).post(`/api/v1/companies/${state.companyB!.id}/users`), token).send({
       name: "Auditor Beta",
       username: usernameAuditorB,
+      password: "AuditorPass123!",
       roleKey: "COMPANY_AUDITOR",
     });
     assert.equal(auditorB.status, 201, JSON.stringify(auditorB.body));
@@ -1296,6 +1299,105 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     const pmDeletedAgain = await auth(request(app).delete(`/api/v1/provider/managers/${pmId}`), state.super!.token);
     assert.equal(pmDeletedAgain.status, 404);
 
+    // Company people: provider managers download the PDF and delete accounts; company managers cannot.
+    const peopleCompany = await createCompany(state.manager!.token, `ZP${suffix}`, "People Delete Co", {
+      maxLocations: 1,
+      locations: [{ code: `PL${suffix}`, name: "People HQ" }],
+    });
+    const peopleManagerUsername = `plm${suffix.toLowerCase()}`;
+    const peopleManager = await auth(
+      request(app).post(`/api/v1/companies/${peopleCompany.id}/users`),
+      state.manager!.token,
+    ).send({
+      name: "People Manager",
+      username: peopleManagerUsername,
+      email: `${peopleManagerUsername}@example.test`,
+      password: "PeoplePass123!",
+      roleKey: "COMPANY_MANAGER",
+    });
+    assert.equal(peopleManager.status, 201, JSON.stringify(peopleManager.body));
+    const peopleManagerSession = await login(app, peopleCompany.code, peopleManagerUsername, "PeoplePass123!");
+
+    const lastPeopleManager = await auth(
+      request(app).delete(`/api/v1/users/${peopleManager.body.id}`),
+      state.manager!.token,
+    );
+    assert.equal(lastPeopleManager.status, 409);
+    expectErrorFormat(lastPeopleManager.body, "LAST_MANAGER");
+
+    const peopleAuditorUsername = `pla${suffix.toLowerCase()}`;
+    const peopleAuditor = await auth(
+      request(app).post(`/api/v1/companies/${peopleCompany.id}/users`),
+      state.manager!.token,
+    ).send({
+      name: "People Auditor",
+      username: peopleAuditorUsername,
+      email: `${peopleAuditorUsername}@example.test`,
+      password: "PeoplePass123!",
+      roleKey: "COMPANY_AUDITOR",
+    });
+    assert.equal(peopleAuditor.status, 201, JSON.stringify(peopleAuditor.body));
+    const peopleAuditorId = peopleAuditor.body.id as string;
+
+    const peoplePdf = await auth(
+      request(app).get(`/api/v1/companies/${peopleCompany.id}/users/export.pdf`),
+      state.manager!.token,
+    )
+      .buffer(true)
+      .parse(binaryParser);
+    assert.equal(peoplePdf.status, 200);
+    assert.match(String(peoplePdf.headers["content-type"]), /application\/pdf/);
+    assert.ok(Buffer.isBuffer(peoplePdf.body) && peoplePdf.body.subarray(0, 4).toString() === "%PDF");
+
+    const peoplePdfBlocked = await auth(
+      request(app).get(`/api/v1/companies/${peopleCompany.id}/users/export.pdf`),
+      peopleManagerSession.token,
+    );
+    assert.equal(peoplePdfBlocked.status, 403);
+    expectErrorFormat(peoplePdfBlocked.body, "PLATFORM_ONLY");
+
+    const peopleDeleteBlocked = await auth(
+      request(app).delete(`/api/v1/users/${peopleAuditorId}`),
+      peopleManagerSession.token,
+    );
+    assert.equal(peopleDeleteBlocked.status, 403);
+    expectErrorFormat(peopleDeleteBlocked.body, "PLATFORM_ONLY");
+
+    const peopleDeleted = await auth(
+      request(app).delete(`/api/v1/users/${peopleAuditorId}`),
+      state.manager!.token,
+    );
+    assert.equal(peopleDeleted.status, 204);
+    const peopleDeletedAgain = await auth(
+      request(app).delete(`/api/v1/users/${peopleAuditorId}`),
+      state.manager!.token,
+    );
+    assert.equal(peopleDeletedAgain.status, 404);
+
+    const peopleAfterDelete = await auth(
+      request(app).get(`/api/v1/companies/${peopleCompany.id}/users`),
+      state.manager!.token,
+    );
+    assert.equal(peopleAfterDelete.status, 200);
+    assert.ok(!(peopleAfterDelete.body.items as Json[]).some((u) => u.id === peopleAuditorId));
+    const deletedPeopleLogin = await request(app).post("/api/v1/auth/login").send({
+      username: peopleAuditorUsername,
+      password: "PeoplePass123!",
+    });
+    assert.equal(deletedPeopleLogin.status, 401);
+    expectErrorFormat(deletedPeopleLogin.body);
+
+    const reusedPeopleAuditor = await auth(
+      request(app).post(`/api/v1/companies/${peopleCompany.id}/users`),
+      state.manager!.token,
+    ).send({
+      name: "Reused People Auditor",
+      username: peopleAuditorUsername,
+      password: "ReusedPass123!",
+      roleKey: "COMPANY_AUDITOR",
+    });
+    assert.equal(reusedPeopleAuditor.status, 201, JSON.stringify(reusedPeopleAuditor.body));
+
     // Company delete: super admin only, hidden from lists and inaccessible afterwards.
     const tempCompanyCode = `Z${suffix}`;
     const tempLocationCode = `ZL${suffix}`;
@@ -1315,7 +1417,7 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     const tempUser = await auth(
       request(app).post(`/api/v1/companies/${tempCompany.id}/users`),
       state.super!.token,
-    ).send({ name: "Delete Me User", username: tempUsername, roleKey: "COMPANY_MANAGER" });
+    ).send({ name: "Delete Me User", username: tempUsername, password: "DeletePass123!", roleKey: "COMPANY_MANAGER" });
     assert.equal(tempUser.status, 201, JSON.stringify(tempUser.body));
 
     const companyForbidden = await auth(
@@ -1369,7 +1471,7 @@ test("Asset platform API", { timeout: 180_000 }, async (t) => {
     const recreatedUser = await auth(
       request(app).post(`/api/v1/companies/${recreatedCompany.id}/users`),
       state.super!.token,
-    ).send({ name: "Recreated User", username: tempUsername, roleKey: "COMPANY_MANAGER" });
+    ).send({ name: "Recreated User", username: tempUsername, password: "RecreatedPass123!", roleKey: "COMPANY_MANAGER" });
     assert.equal(recreatedUser.status, 201, JSON.stringify(recreatedUser.body));
     const recreatedLogin = await request(app).post("/api/v1/auth/login").send({
       username: tempUsername,
