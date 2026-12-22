@@ -1,255 +1,197 @@
-/* Company reports: KPIs, breakdowns, warranty and movement health, Excel export. */
-import { useCallback, useEffect, useState } from "react";
-import { api } from "../api.js";
+import { useState } from "react";
+import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
-import { Bars, Icon, Kpi, PageHead, Pill, StatusPill, fmtDate, fmtDateTime } from "../ui.jsx";
-import { OwnCompanyNotice, downloadWithToast } from "../components.jsx";
+import { Bars, Icon, Kpi, PageHead, Pill, fmtDateTime, humanize } from "../ui.jsx";
+import {
+  AssetStatusPill,
+  ConditionPill,
+  DownloadButton,
+  EmptyPanel,
+  ErrorPanel,
+  LoadingPanel,
+  MovementPill,
+  WarrantyPill,
+  useApi,
+} from "../backend-ui.jsx";
 
-const num = (v) => (v === undefined || v === null || isNaN(Number(v)) ? 0 : Number(v));
-
-function normalizeRows(rows) {
-  if (!Array.isArray(rows)) return [];
-  return rows.map((r) => ({
-    label: r.label ?? r.name ?? r.status ?? r.category ?? r.site ?? r.role ?? r.role_name ?? r.key ?? "—",
-    count: num(r.count ?? r.n ?? r.total ?? r.value),
-  }));
-}
+const WARRANTY_STATES = [
+  ["", "All warranty states"],
+  ["active", "Active"],
+  ["expiring_soon", "Expiring soon"],
+  ["expired", "Expired"],
+  ["unknown", "Unknown"],
+  ["none", "No warranty"],
+];
 
 export default function Reports() {
-  const { company, can, hasFeature, version, toast, auditorLike } = useApp();
-  const auditorScope = auditorLike;
-  const [state, setState] = useState({ loading: true, error: "", data: null });
-  const [exporting, setExporting] = useState(false);
+  const { activeCompany, isPlatform, can, params, navigate } = useApp();
+  const companyId = activeCompany?.id || "";
+  const [warrantyState, setWarrantyState] = useState(params.warranty || "");
+  const [warrantyPage, setWarrantyPage] = useState(1);
 
-  const load = useCallback(async () => {
-    setState((s) => ({ ...s, loading: true, error: "" }));
-    try {
-      const d = await api("/reports/company");
-      setState({ loading: false, error: "", data: d });
-    } catch (e) {
-      if (e?.status === 401) return;
-      setState({ loading: false, error: e?.message || "Could not load reports.", data: null });
-    }
-  }, []);
+  const companyParam = isPlatform ? { companyId } : {};
+  const summary = useApi(
+    (signal) => (companyId ? api(`/reports/summary${qs(companyParam)}`, { signal }) : Promise.resolve(null)),
+    [companyId, isPlatform],
+  );
+  const warranty = useApi(
+    (signal) =>
+      companyId
+        ? api(`/reports/warranty${qs({ ...companyParam, state: warrantyState, page: warrantyPage, pageSize: 50 })}`, { signal })
+        : Promise.resolve(null),
+    [companyId, isPlatform, warrantyState, warrantyPage],
+  );
 
-  useEffect(() => {
-    load();
-  }, [load, version]);
+  if (!companyId) {
+    return (
+      <>
+        <PageHead title="Reports" sub="Select a company to open its report pack." />
+        <div className="panel"><EmptyPanel title="No company selected" text="Pick a company from the top bar or open Companies." /></div>
+      </>
+    );
+  }
+  if (!can("reports_view")) {
+    return (<><PageHead title="Reports" /><div className="panel"><EmptyPanel title="Not available" text="You do not have permission to view reports." /></div></>);
+  }
 
-  const doExport = async () => {
-    setExporting(true);
-    try {
-      await downloadWithToast("/reports/company.xlsx", "company-report.xlsx", toast);
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const d = state.data;
-  const s = d?.stats || d?.kpis || d?.summary || {};
-  const b = d?.breakdowns || {};
-  const stats = {
-    totalAssets: num(s.totalAssets ?? s.total_assets ?? s.assets_total ?? s.assets),
-    available: num(s.available ?? s.available_assets),
-    allocated: num(s.allocated),
-    outside: num(s.outside),
-    inStore: num(s.inStore ?? s.in_store ?? s.in_store_count),
-    warrantyExpiring: num(s.warrantyExpiring ?? s.warranty_expiring),
-    warrantyExpired: num(s.warrantyExpired ?? s.warranty_expired),
-    movementsTotal: num(s.movements_total ?? s.movementsTotal ?? s.movements),
-    movementsOpen: num(s.movements_open ?? s.movementsOpen ?? s.open_movements),
-    overdue: num(s.overdue ?? s.overdue_returns ?? s.overdueReturns),
-    avgHoursOut: s.avg_hours_out ?? s.avgHoursOut ?? s.avg_time_out_hours ?? null,
-    openCases: num(s.open_cases ?? s.openCases),
-    totalCases: num(s.total_cases ?? s.totalCases),
-    usersTotal: num(s.users_total ?? s.usersTotal ?? s.users),
-    activity30: num(s.activity_last_30_days ?? s.activity30 ?? s.audit_last_30_days),
-    imports: num(s.imports ?? s.import_count ?? s.imports_total),
-  };
-  const byStatus = b.byStatus || b.by_status || d?.byStatus || d?.by_status || [];
-  const byLifecycle = b.byLifecycle || b.by_lifecycle || d?.byLifecycle || [];
-  const byBranch = b.byBranch || b.by_branch || d?.byBranch || [];
-  const byCategory = b.byCategory || b.by_category || d?.byCategory || [];
-  const byRole = b.usersByRole || b.users_by_role || d?.usersByRole || [];
-  const expiring = d?.warranty?.expiring || d?.warranty_expiring || d?.warrantyExpiring || [];
-  const overdue = d?.overdue || d?.overdue_movements || d?.overdueReturns || [];
-  const avgOut = stats.avgHoursOut === null ? "—" : `${Number(stats.avgHoursOut).toFixed(1)} h`;
-  const generated = d?.generated_at || new Date().toISOString();
-  const canExport = hasFeature("import_export") && can("export");
+  const s = summary.data;
+  const w = warranty.data;
+  const exportQs = qs(companyParam);
 
   return (
     <>
       <PageHead
-        title="Company reports"
-        sub={`Decision-ready summary of the asset register, movements, warranty exposure and user activity for ${company?.name || "your company"}.`}
+        title="Reports"
+        sub={isPlatform ? `Company summary and warranty watch · ${activeCompany.name}` : `Showing ${activeCompany.name} only`}
       >
-        {canExport ? (
-          <button type="button" className="btn primary" onClick={doExport} disabled={exporting || !d}>
-            <Icon name="download" size={15} /> {exporting ? "Exporting…" : "Export Excel"}
-          </button>
+        {can("export") ? (
+          <>
+            <DownloadButton path={`/reports/summary.xlsx${exportQs}`} filename="company-summary.xlsx" label="Summary XLSX" className="btn subtle" />
+            <DownloadButton path={`/reports/summary.pdf${exportQs}`} filename="company-summary.pdf" label="Summary PDF" className="btn subtle" />
+          </>
         ) : null}
       </PageHead>
 
-      {auditorScope ? <OwnCompanyNotice company={company} /> : null}
-
-      {state.error ? (
-        <div className="panel error-panel">
-          <h2>Could not load reports</h2>
-          <p>{state.error}</p>
-          <button type="button" className="btn primary" onClick={load}>
-            <Icon name="refresh" size={15} /> Try again
-          </button>
-        </div>
-      ) : !d ? (
-        <section className="panel">
-          <div className="empty small">Loading reports…</div>
-        </section>
-      ) : (
+      {summary.loading && !s ? <LoadingPanel label="Building report…" /> : summary.error && !s ? <ErrorPanel error={summary.error} onRetry={summary.reload} /> : s ? (
         <>
-          <div className="report-meta">
-            <span className="pill blue">
-              <Icon name="reports" size={13} /> Company report
-            </span>
-            <span className="muted small">Generated {fmtDateTime(generated)}</span>
-          </div>
-
           <div className="kpi-grid">
-            <Kpi label="Registered assets" value={stats.totalAssets} foot="Total in the register" iconName="assets" />
-            <Kpi label="Available" value={stats.available} foot="Ready to allocate" iconName="check" tone="tone-green" />
-            <Kpi label="Outside premises" value={stats.outside} foot="Currently beyond the gate" iconName="movements" tone="tone-blue" />
-            <Kpi label="Warranty expiring" value={stats.warrantyExpiring} foot="Next 90 days" iconName="warning" tone="tone-amber" />
-            <Kpi label="Warranty expired" value={stats.warrantyExpired} foot="Past warranty date" iconName="warning" tone="tone-red" />
-            <Kpi label="Open movements" value={stats.movementsOpen} foot={`${stats.movementsTotal} total movements`} iconName="audit" tone="tone-blue" />
-            <Kpi label="Overdue returns" value={stats.overdue} foot="Past expected return date" iconName="audit" tone="tone-red" />
-            <Kpi label="Average time out" value={avgOut} foot="Closed movements" iconName="refresh" />
-            <Kpi label="Open cases" value={stats.openCases} foot={`${stats.totalCases} total discrepancies`} iconName="cases" tone="tone-amber" />
-            <Kpi label="Users" value={stats.usersTotal} foot="Active company accounts" iconName="users" />
-            <Kpi label="Activity (30 days)" value={stats.activity30} foot="Audited events" iconName="audit" />
-            <Kpi label="Imports" value={stats.imports} foot="CSV import runs" iconName="import" />
+            <Kpi label="Assets" value={s.totals.assets} foot={`${s.limits.usage.assets} of ${s.limits.maxAssets} plan slots used`} iconName="assets" tone="tone-blue" />
+            <Kpi label="Holders" value={s.totals.holders} foot="Names on assets" iconName="users" />
+            <Kpi label="Accounts" value={`${s.limits.usage.users} / ${s.limits.maxUsers}`} foot="Company login accounts" iconName="lock" />
+            <Kpi label="Expiring soon" value={s.warranty.expiringSoon} foot={`Within ${s.warranty.warnDays} days`} iconName="warning" tone="tone-amber" />
+            <Kpi label="Expired" value={s.warranty.expired} foot="Warranty has ended" iconName="reports" tone="tone-red" />
           </div>
 
           <div className="grid-2">
-            <Bars title="Assets by status" sub="Operational state of the register" rows={normalizeRows(byStatus)} iconName="assets" />
-            <Bars title="Assets by lifecycle" sub="In Use, In Store, lost and disposed" rows={normalizeRows(byLifecycle)} iconName="refresh" />
-            <Bars title="Assets by location" sub="Distribution across sites" rows={normalizeRows(byBranch)} iconName="platform" />
-            <Bars title="Assets by category" sub="Register mix by category" rows={normalizeRows(byCategory)} iconName="setup" />
+            <Bars title="Assets by status" sub="Current register" iconName="assets" rows={Object.entries(s.byStatus).map(([label, count]) => ({ label: humanize(label), count }))} />
+            <Bars title="Assets by condition" sub="Physical condition" iconName="check" rows={Object.entries(s.byCondition).map(([label, count]) => ({ label: humanize(label), count }))} />
           </div>
 
           <div className="grid-2">
             <section className="panel">
               <div className="panel-head">
-                <div>
-                  <h3>Warranty watchlist</h3>
-                  <p>Expiring soon or already expired</p>
-                </div>
-                <span className="muted small">
-                  {expiring.length} asset{expiring.length === 1 ? "" : "s"}
-                </span>
+                <div><h3>By location</h3><p>Where the register sits today</p></div>
+                {can("export") ? (
+                  <DownloadButton
+                    path={`/reports/locations.pdf${exportQs}`}
+                    filename="assets-by-location.pdf"
+                    label="PDF"
+                    className="btn subtle sm"
+                  />
+                ) : null}
               </div>
-              {expiring.length ? (
-                <div className="table-wrap">
-                  <table className="data">
-                    <thead>
-                      <tr>
-                        <th>Asset tag</th>
-                        <th>Description</th>
-                        <th>Location</th>
-                        <th>Warranty expiry</th>
-                        <th>State</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {expiring.slice(0, 15).map((a, i) => {
-                        const expired = a.warranty_expiry && new Date(a.warranty_expiry) < new Date();
-                        return (
-                          <tr key={a.id || i}>
-                            <td className="mono">
-                              <b>{a.asset_tag || "—"}</b>
-                            </td>
-                            <td>{a.name || "—"}</td>
-                            <td>{a.branch_name || a.branch || "—"}</td>
-                            <td>{fmtDate(a.warranty_expiry)}</td>
-                            <td>
-                              <Pill tone={expired ? "red" : "amber"}>{expired ? "Expired" : "Expiring"}</Pill>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className="empty small">No assets are near their warranty expiry.</div>
-              )}
+              <div className="table-wrap">
+                <table className="data compact">
+                  <thead><tr><th>Location</th><th>Code</th><th>Assets</th></tr></thead>
+                  <tbody>
+                    {s.byLocation.map((l) => (
+                      <tr key={l.id}><td><b>{l.name}</b>{l.isActive ? null : <div className="muted tiny">Inactive</div>}</td><td className="mono">{l.code}</td><td>{l.assetCount}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </section>
-
             <section className="panel">
-              <div className="panel-head">
-                <div>
-                  <h3>Overdue returns</h3>
-                  <p>Movements past their expected return date</p>
-                </div>
-                <span className="muted small">
-                  {overdue.length} movement{overdue.length === 1 ? "" : "s"}
-                </span>
+              <div className="panel-head"><div><h3>By category</h3><p>Catalogue coverage</p></div></div>
+              <div className="table-wrap">
+                <table className="data compact">
+                  <thead><tr><th>Category</th><th>Code</th><th>Assets</th></tr></thead>
+                  <tbody>
+                    {s.byCategory.map((c) => (
+                      <tr key={c.id}><td><b>{c.name}</b></td><td className="mono">{c.code}</td><td>{c.assetCount}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              {overdue.length ? (
-                <div className="table-wrap">
-                  <table className="data">
-                    <thead>
-                      <tr>
-                        <th>Reference</th>
-                        <th>Requested by</th>
-                        <th>Destination</th>
-                        <th>Due</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {overdue.slice(0, 15).map((m, i) => (
-                        <tr key={m.id || i}>
-                          <td className="mono">
-                            <b>{m.reference || `Movement #${m.id}`}</b>
-                          </td>
-                          <td>{m.requester_name || "—"}</td>
-                          <td>{m.destination || "—"}</td>
-                          <td className="text-red">{fmtDate(m.expected_return)}</td>
-                          <td>
-                            <StatusPill status={m.status} />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className="empty small">No overdue returns — every movement is on schedule.</div>
-              )}
             </section>
           </div>
 
           <section className="panel">
             <div className="panel-head">
-              <div>
-                <h3>Users by role</h3>
-                <p>How the company is staffed</p>
-              </div>
+              <div><h3>Recent movements</h3><p>Newest ledger entries for this company</p></div>
+              <button type="button" className="btn subtle sm" onClick={() => navigate("movements")}>Open ledger</button>
             </div>
-            {normalizeRows(byRole).length ? (
-              <div className="role-chips">
-                {normalizeRows(byRole).map((r) => (
-                  <div className="role-chip" key={r.label}>
-                    <span>{r.label}</span>
-                    <b>{r.count}</b>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="empty small">No user breakdown available.</div>
-            )}
+            <div className="table-wrap">
+              <table className="data compact">
+                <thead><tr><th>When</th><th>Asset</th><th>Type</th><th>Route</th><th>By</th></tr></thead>
+                <tbody>
+                  {(s.recentMovements || []).map((m) => (
+                    <tr key={m.id}>
+                      <td>{fmtDateTime(m.occurredAt)}</td>
+                      <td className="mono">{m.asset?.assetNumber || "—"}</td>
+                      <td><MovementPill value={m.type} label={m.typeLabel} /></td>
+                      <td>{m.fromLocation?.name || "—"} <span className="muted">→</span> {m.toLocation?.name || "—"}</td>
+                      <td>{m.performedBy?.name || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {!(s.recentMovements || []).length ? <div className="empty small">No movements recorded yet.</div> : null}
+            </div>
           </section>
         </>
-      )}
+      ) : null}
+
+      <section className="panel">
+        <div className="panel-head">
+          <div><h3>Warranty watch</h3><p>{w ? `${w.total} asset${w.total === 1 ? "" : "s"} matching · ${w.summary?.warnDays ?? 90} day warning window` : "Loading…"}</p></div>
+          <div className="toolbar-inline">
+            <select className="select" value={warrantyState} onChange={(e) => { setWarrantyState(e.target.value); setWarrantyPage(1); }} aria-label="Warranty state">
+              {WARRANTY_STATES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            {can("export") ? (
+              <DownloadButton
+                path={`/reports/warranty.pdf${qs({ ...companyParam, state: warrantyState })}`}
+                filename="warranty-watch.pdf"
+                label="PDF"
+                className="btn subtle sm"
+              />
+            ) : null}
+          </div>
+        </div>
+        {warranty.loading && !w ? <LoadingPanel label="Loading warranty report…" /> : warranty.error && !w ? <ErrorPanel error={warranty.error} onRetry={warranty.reload} /> : w ? (
+          <div className="table-wrap">
+            <table className="data">
+              <thead><tr><th>Asset</th><th>Type</th><th>Location</th><th>Holder</th><th>Status</th><th>Condition</th><th>Warranty ends</th><th>State</th></tr></thead>
+              <tbody>
+                {w.items.map((r) => (
+                  <tr key={r.id} className="click-row" onClick={() => navigate("assets", { asset: r.id, ...(isPlatform ? { c: companyId } : {}) })}>
+                    <td><b className="mono">{r.assetNumber}</b><div className="small">{r.name}</div></td>
+                    <td>{r.type?.name || "—"}</td>
+                    <td>{r.location?.name || "—"}</td>
+                    <td>{r.holder?.name || "—"}</td>
+                    <td><AssetStatusPill value={r.status} /></td>
+                    <td><ConditionPill value={r.condition} /></td>
+                    <td>{r.warrantyEnd || "—"}</td>
+                    <td><WarrantyPill state={r.warrantyState} days={r.warrantyDaysLeft} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!w.items.length ? <div className="empty small">No assets match this warranty filter.</div> : null}
+          </div>
+        ) : null}
+      </section>
     </>
   );
 }

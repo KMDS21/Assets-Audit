@@ -3,8 +3,7 @@ import { useApp } from "../context.jsx";
 import { Icon } from "../ui.jsx";
 
 export default function Login() {
-  const { signIn, loginError, theme, toggleTheme } = useApp();
-  const [companyCode, setCompanyCode] = useState("");
+  const { signIn, loginError, loginNotice, theme, toggleTheme } = useApp();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -13,15 +12,14 @@ export default function Login() {
   const submit = async (e) => {
     e.preventDefault();
     setError("");
-    const code = companyCode.trim().toUpperCase();
-    const user = username.trim();
-    if (!code || !user || !password) {
-      setError("Company code, username and password are required.");
+    const identifier = username.trim();
+    if (!identifier || !password) {
+      setError("Username or email and password are required.");
       return;
     }
     setBusy(true);
     try {
-      await signIn({ company_code: code, username: user, password });
+      await signIn({ username: identifier, password });
     } catch (err) {
       setError(err?.message || "Sign in failed");
     } finally {
@@ -31,6 +29,15 @@ export default function Login() {
 
   return (
     <div className="login-view">
+      <button
+        type="button"
+        className="btn subtle icon login-theme-toggle"
+        onClick={toggleTheme}
+        title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+        aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+      >
+        <Icon name={theme === "light" ? "moon" : "sun"} size={18} />
+      </button>
       <section className="login-art" aria-label="AssetFlow">
         <div className="login-brand">
           <span className="brand-plate">
@@ -49,17 +56,18 @@ export default function Login() {
             <span>accounted for.</span>
           </h1>
           <p className="lede">
-            One provider platform for tagging, assigning and reconciling client-company assets — from the first handover to the final receipt.
+            One provider platform for tagging, assigning and reconciling client-company assets — with a permanent movement ledger and
+            company-scoped access for every role.
           </p>
           <ul className="login-points">
             <li>
-              {<Icon name="check" size={16} />} Permanent tag templates, warranty watch and QR labels
+              <Icon name="check" size={16} /> Company-specific number patterns, warranty watch and QR labels
             </li>
             <li>
-              {<Icon name="check" size={16} />} Assign, unassign, movements, gate scans and discrepancy cases
+              <Icon name="check" size={16} /> Named holders, location transfers and an append-only movement ledger
             </li>
             <li>
-              {<Icon name="check" size={16} />} Isolated workspaces for every client company
+              <Icon name="check" size={16} /> Read-only auditor access isolated to one company
             </li>
           </ul>
         </div>
@@ -67,34 +75,14 @@ export default function Login() {
       </section>
       <section className="login-panel">
         <form className="login-card" onSubmit={submit} noValidate>
-          <div className="login-card-top">
-            <button
-              type="button"
-              className="btn icon ghost"
-              onClick={toggleTheme}
-              title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-              aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-            >
-              <Icon name={theme === "light" ? "moon" : "sun"} size={18} />
-            </button>
-          </div>
           <p className="eyebrow">WELCOME BACK</p>
           <h2>Sign in</h2>
-          <p className="muted small">Use your company code and the username provided by your administrator.</p>
-          <div className="field">
-            <label htmlFor="loginCompany">Company code</label>
-            <input
-              id="loginCompany"
-              name="company_code"
-              type="text"
-              autoComplete="organization"
-              placeholder="e.g. GTB"
-              maxLength={24}
-              value={companyCode}
-              onChange={(e) => setCompanyCode(e.target.value.toUpperCase())}
-              required
-            />
-          </div>
+          <p className="muted small">Use your username or email and the password provided by your platform administrator.</p>
+          {loginNotice ? (
+            <div className="notice info login-notice" role="status">
+              {loginNotice}
+            </div>
+          ) : null}
           <div className="field">
             <label htmlFor="loginUsername">Username or email</label>
             <input
@@ -102,9 +90,14 @@ export default function Login() {
               name="username"
               type="text"
               autoComplete="username"
-              placeholder="name or name@company.com"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="Your username or email"
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={(e) => {
+                setUsername(e.target.value);
+                if (error) setError("");
+              }}
               required
             />
           </div>
@@ -117,7 +110,10 @@ export default function Login() {
               autoComplete="current-password"
               placeholder="Your password"
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error) setError("");
+              }}
               required
             />
           </div>
@@ -128,7 +124,7 @@ export default function Login() {
             {busy ? "Signing in…" : "Sign in"} <Icon name="chevron" size={16} />
           </button>
           <p className="login-help">
-            Platform staff? Use company code <code>PLATFORM</code>.
+            Sign in with your username or email address and your password. No company code is needed.
           </p>
         </form>
       </section>
