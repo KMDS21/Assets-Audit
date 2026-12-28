@@ -14,62 +14,175 @@ function toBuffer(doc: PDFKit.PDFDocument): Promise<Buffer> {
   });
 }
 
-export async function generateQrPng(text: string, size = 480): Promise<Buffer> {
+export async function generateQrPng(text: string, size = 480, margin = 2): Promise<Buffer> {
   return QRCode.toBuffer(text, {
     type: "png",
     errorCorrectionLevel: "M",
-    margin: 2,
+    margin,
     width: size,
   });
 }
 
 export type LabelInput = {
   assetNumber: string;
+  assetName?: string | null;
   companyName: string;
+  categoryName?: string | null;
+  typeName?: string | null;
+  brand?: string | null;
+  model?: string | null;
+  serialNumber?: string | null;
   qrUrl: string;
   locationName?: string | null;
+  locationCode?: string | null;
   holderName?: string | null;
   holderEmployeeNo?: string | null;
+  holderDepartment?: string | null;
 };
 
-/** 90 x 50 mm asset label: QR, asset number, company, location, holder and employee number. */
+/** Compact 60 x 35 mm asset sticker label with QR and structured asset details. */
 export async function generateLabelsPdf(labels: LabelInput[]): Promise<Buffer> {
   if (!labels.length) throw new Error("At least one label is required.");
-  const doc = new PDFDocument({ size: [90 * MM, 50 * MM], margin: 0, autoFirstPage: true });
-  const width = 90 * MM;
-  const height = 50 * MM;
+  const width = 60 * MM;
+  const height = 35 * MM;
+  const doc = new PDFDocument({ size: [width, height], margin: 0, autoFirstPage: true });
+
   for (let i = 0; i < labels.length; i++) {
     if (i > 0) doc.addPage({ size: [width, height], margin: 0 });
     const label = labels[i];
-    // Outer border
-    doc.lineWidth(0.6).strokeColor("#9aa7b8").rect(2 * MM, 2 * MM, width - 4 * MM, height - 4 * MM).stroke();
 
-    const qrSize = 31 * MM;
-    const qrBuffer = await generateQrPng(label.qrUrl, 420);
-    doc.image(qrBuffer, 5 * MM, (height - qrSize) / 2, { width: qrSize, height: qrSize });
+    // Outer rounded card border
+    doc
+      .lineWidth(0.55)
+      .strokeColor("#cbd5e1")
+      .roundedRect(1.2 * MM, 1.2 * MM, width - 2.4 * MM, height - 2.4 * MM, 1.6 * MM)
+      .stroke();
 
-    const textX = 5 * MM + qrSize + 4 * MM;
-    const textWidth = width - textX - 4 * MM;
-    doc.fillColor("#0b1f3a").font("Helvetica-Bold").fontSize(11.5).text(label.assetNumber, textX, 6 * MM, {
-      width: textWidth,
-      ellipsis: true,
-      lineBreak: false,
-    });
-    doc.font("Helvetica").fontSize(8).fillColor("#1f3a5f").text(label.companyName, textX, 12.5 * MM, {
-      width: textWidth,
-      ellipsis: true,
-      lineBreak: false,
-    });
+    // Header: asset number (left) + company name (right)
+    const headerY = 2.5 * MM;
+    const companyColW = 19 * MM;
+    const assetNumW = width - 5.2 * MM - companyColW;
     doc
-      .fontSize(6.8)
-      .fillColor("#334f6b")
-      .text(`Location: ${label.locationName || "—"}`, textX, 19 * MM, { width: textWidth, ellipsis: true, lineBreak: false })
-      .text(`Holder: ${label.holderName || "Unassigned"}`, textX, 24.5 * MM, { width: textWidth, ellipsis: true, lineBreak: false })
-      .text(`Employee no: ${label.holderEmployeeNo || "—"}`, textX, 30 * MM, { width: textWidth, ellipsis: true, lineBreak: false });
+      .fillColor("#0b1f3a")
+      .font("Helvetica-Bold")
+      .fontSize(8.2)
+      .text(label.assetNumber, 2.6 * MM, headerY, {
+        width: assetNumW,
+        ellipsis: true,
+        lineBreak: false,
+      });
     doc
+      .fillColor("#475569")
+      .font("Helvetica-Bold")
+      .fontSize(5.2)
+      .text(label.companyName, width - 2.6 * MM - companyColW, headerY + 1.0 * MM, {
+        width: companyColW,
+        align: "right",
+        ellipsis: true,
+        lineBreak: false,
+      });
+
+    // Header divider
+    const headerDividerY = 7.4 * MM;
+    doc
+      .lineWidth(0.45)
+      .strokeColor("#cbd5e1")
+      .moveTo(2.2 * MM, headerDividerY)
+      .lineTo(width - 2.2 * MM, headerDividerY)
+      .stroke();
+
+    // Left column: scannable QR code + caption
+    const qrSize = 20.5 * MM;
+    const qrX = 2.5 * MM;
+    const qrY = 9.0 * MM;
+    const qrBuffer = await generateQrPng(label.qrUrl, 400, 1);
+    doc.image(qrBuffer, qrX, qrY, { width: qrSize, height: qrSize });
+    doc
+      .fillColor("#64748b")
+      .font("Helvetica")
+      .fontSize(4.6)
+      .text("Scan for details", qrX, qrY + qrSize + 1.1 * MM, {
+        width: qrSize,
+        align: "center",
+        lineBreak: false,
+      });
+
+    // Vertical divider between QR and details
+    const dividerX = 24.3 * MM;
+    doc
+      .lineWidth(0.35)
+      .strokeColor("#e2e8f0")
+      .moveTo(dividerX, 8.6 * MM)
+      .lineTo(dividerX, height - 2.4 * MM)
+      .stroke();
+
+    // Right column: asset name, category/type subtitle, and aligned detail rows
+    const textX = 25.5 * MM;
+    const textW = width - textX - 2.4 * MM;
+
+    const titleText = (label.assetName || label.typeName || "Asset").trim();
+    doc
+      .fillColor("#0b1f3a")
+      .font("Helvetica-Bold")
       .fontSize(6.5)
-      .fillColor("#6b7f95")
-      .text("Scan to identify this asset", textX, 42 * MM, { width: textWidth, lineBreak: false });
+      .text(titleText, textX, 8.8 * MM, {
+        width: textW,
+        ellipsis: true,
+        lineBreak: false,
+      });
+
+    const subtitle = [label.categoryName, label.typeName].filter(Boolean).join(" / ");
+    doc
+      .fillColor("#475569")
+      .font("Helvetica")
+      .fontSize(5.0)
+      .text(subtitle || "—", textX, 12.0 * MM, {
+        width: textW,
+        ellipsis: true,
+        lineBreak: false,
+      });
+
+    const brandModel = [label.brand, label.model].filter(Boolean).join(" ");
+    const locationText =
+      label.locationName && label.locationCode && label.locationName !== label.locationCode
+        ? `${label.locationName} (${label.locationCode})`
+        : label.locationName || label.locationCode || "—";
+    const empDept = [label.holderEmployeeNo, label.holderDepartment].filter(Boolean).join(" / ");
+
+    const rows: Array<[string, string]> = [
+      ["Model", brandModel || "—"],
+      ["Serial", label.serialNumber || "—"],
+      ["Location", locationText],
+      ["Holder", label.holderName || "Unassigned"],
+      ["Emp ID", empDept || "—"],
+    ];
+
+    const labelColW = 10.6 * MM;
+    const valueX = textX + labelColW + 0.8 * MM;
+    const valueW = textW - labelColW - 0.8 * MM;
+    let rowY = 15.5 * MM;
+    const rowStep = 3.35 * MM;
+
+    for (const [k, v] of rows) {
+      doc
+        .fillColor("#64748b")
+        .font("Helvetica-Bold")
+        .fontSize(4.9)
+        .text(`${k}:`, textX, rowY, {
+          width: labelColW,
+          lineBreak: false,
+        });
+      doc
+        .fillColor("#0f172a")
+        .font("Helvetica")
+        .fontSize(4.9)
+        .text(v, valueX, rowY, {
+          width: valueW,
+          ellipsis: true,
+          lineBreak: false,
+        });
+      rowY += rowStep;
+    }
   }
   return toBuffer(doc);
 }
@@ -569,14 +682,17 @@ export async function generateLocationsReportPdf(args: {
       assetCount: row.assetCount,
     };
     let x = left;
-    doc.font("Helvetica").fontSize(7.5).fillColor("#0b1f3a");
     for (const col of columns) {
       const value = values[col.key];
-      doc.text(value === null || value === undefined ? "" : String(value), x + 4, y + 5, {
-        width: col.width - 8,
-        lineBreak: false,
-        ellipsis: true,
-      });
+      doc
+        .font(col.key === "assetNumber" ? "Helvetica-Bold" : "Helvetica")
+        .fontSize(7.5)
+        .fillColor("#0b1f3a")
+        .text(value === null || value === undefined ? "" : String(value), x + 4, y + 5, {
+          width: col.width - 8,
+          lineBreak: false,
+          ellipsis: true,
+        });
       x += col.width;
     }
     y += rowHeight;
@@ -620,15 +736,15 @@ export async function generateWarrantyReportPdf(args: {
   rows: WarrantyReportPdfRow[];
 }): Promise<Buffer> {
   const columns: HoldersPdfColumn[] = [
-    { key: "assetNumber", header: "Asset number", width: 85 },
-    { key: "name", header: "Name", width: 135 },
-    { key: "type", header: "Type", width: 90 },
-    { key: "location", header: "Location", width: 100 },
-    { key: "holder", header: "Holder", width: 95 },
+    { key: "assetNumber", header: "Asset ID", width: 115 },
+    { key: "name", header: "Name", width: 122 },
+    { key: "type", header: "Type", width: 82 },
+    { key: "location", header: "Location", width: 92 },
+    { key: "holder", header: "Holder", width: 90 },
     { key: "status", header: "Status", width: 62 },
     { key: "condition", header: "Condition", width: 62 },
-    { key: "warrantyEnd", header: "Warranty ends", width: 68 },
-    { key: "state", header: "Warranty state", width: 68 },
+    { key: "warrantyEnd", header: "Warranty ends", width: 70 },
+    { key: "state", header: "Warranty state", width: 70 },
   ];
   const doc = new PDFDocument({ size: "A4", layout: "landscape", margin: 28, bufferPages: true });
   const left = 28;
@@ -688,14 +804,17 @@ export async function generateWarrantyReportPdf(args: {
       state: humanizeReportKey(row.warrantyState),
     };
     let x = left;
-    doc.font("Helvetica").fontSize(7.5).fillColor("#0b1f3a");
     for (const col of columns) {
       const value = values[col.key];
-      doc.text(value === null || value === undefined ? "" : String(value), x + 4, y + 5, {
-        width: col.width - 8,
-        lineBreak: false,
-        ellipsis: true,
-      });
+      doc
+        .font(col.key === "assetNumber" ? "Helvetica-Bold" : "Helvetica")
+        .fontSize(7.5)
+        .fillColor("#0b1f3a")
+        .text(value === null || value === undefined ? "" : String(value), x + 4, y + 5, {
+          width: col.width - 8,
+          lineBreak: false,
+          ellipsis: true,
+        });
       x += col.width;
     }
     y += rowHeight;
@@ -726,42 +845,69 @@ export async function generateAssetsPdf(args: {
   rows: Array<Record<string, unknown>>;
   extraColumns?: AssetsPdfColumn[];
 }): Promise<Buffer> {
-  const baseColumns: AssetsPdfColumn[] = [
-    { key: "assetNumber", header: "Asset number", width: 88 },
-    { key: "name", header: "Name", width: 132 },
-    { key: "category", header: "Category", width: 82 },
-    { key: "type", header: "Type", width: 82 },
-    { key: "location", header: "Location", width: 84 },
-    { key: "statusLabel", header: "Status", width: 60 },
-    { key: "conditionLabel", header: "Condition", width: 60 },
-    { key: "holderName", header: "Holder", width: 105 },
-    { key: "serialNumber", header: "Serial number", width: 92 },
+  const doc = new PDFDocument({ size: "A4", layout: "landscape", margin: 22, bufferPages: true });
+  const left = 22;
+  const top = 24;
+  const availableWidth = doc.page.width - left * 2;
+  const cellPadX = 4;
+  const cellPadY = 4;
+  const extraCount = args.extraColumns?.length ?? 0;
+  const bodyFontSize = extraCount >= 4 ? 6.8 : 7.5;
+  const idFontSize = extraCount >= 4 ? 7.2 : 7.8;
+
+  // Measure the longest Asset ID so the primary ID column never truncates.
+  doc.font("Helvetica-Bold").fontSize(idFontSize);
+  let maxIdWidth = doc.widthOfString("Asset ID");
+  for (const row of args.rows) {
+    const text = row.assetNumber === null || row.assetNumber === undefined ? "" : String(row.assetNumber);
+    if (!text) continue;
+    const w = doc.widthOfString(text);
+    if (w > maxIdWidth) maxIdWidth = w;
+  }
+  const assetIdWidth = Math.min(Math.max(Math.ceil(maxIdWidth) + cellPadX * 2 + 6, 110), 165);
+
+  const otherColumns: AssetsPdfColumn[] = [
+    { key: "name", header: "Name", width: 124 },
+    { key: "category", header: "Category", width: 76 },
+    { key: "type", header: "Type", width: 74 },
+    { key: "location", header: "Location", width: 82 },
+    { key: "statusLabel", header: "Status", width: 56 },
+    { key: "conditionLabel", header: "Condition", width: 56 },
+    { key: "holderName", header: "Holder", width: 96 },
+    { key: "serialNumber", header: "Serial number", width: 88 },
     ...(args.extraColumns ?? []),
   ];
-  const doc = new PDFDocument({ size: "A4", layout: "landscape", margin: 28, bufferPages: true });
-  const left = 28;
-  const availableWidth = doc.page.width - left * 2;
-  const rawWidth = baseColumns.reduce((sum, col) => sum + col.width, 0);
-  const widthScale = rawWidth > availableWidth ? availableWidth / rawWidth : 1;
-  const columns: AssetsPdfColumn[] = baseColumns.map((col) => ({
-    ...col,
-    width: col.width * widthScale,
-  }));
+
+  // Keep Asset ID at its full measured width and scale only the remaining columns to fit.
+  const remainingWidth = Math.max(availableWidth - assetIdWidth, 200);
+  const rawOtherWidth = otherColumns.reduce((sum, col) => sum + col.width, 0);
+  const otherScale = rawOtherWidth > 0 ? remainingWidth / rawOtherWidth : 1;
+  const columns: AssetsPdfColumn[] = [
+    { key: "assetNumber", header: "Asset ID", width: assetIdWidth },
+    ...otherColumns.map((col) => ({
+      ...col,
+      width: col.width * otherScale,
+    })),
+  ];
   const tableWidth = columns.reduce((sum, col) => sum + col.width, 0);
-  const rowHeight = 17;
-  const top = 28;
+  const headerHeight = 20;
+  const minRowHeight = 19;
 
   const drawHeader = (y: number) => {
     doc.save();
-    doc.rect(left, y, tableWidth, rowHeight).fill("#0b1f3a");
+    doc.rect(left, y, tableWidth, headerHeight).fill("#0b1f3a");
     let x = left;
     doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#ffffff");
     for (const col of columns) {
-      doc.text(col.header, x + 4, y + 5, { width: col.width - 8, lineBreak: false, ellipsis: true });
+      doc.text(col.header, x + cellPadX, y + 6, {
+        width: col.width - cellPadX * 2,
+        lineBreak: false,
+        ellipsis: true,
+      });
       x += col.width;
     }
     doc.restore();
-    return y + rowHeight;
+    return y + headerHeight;
   };
 
   doc.font("Helvetica-Bold").fontSize(16).fillColor("#0b1f3a").text("Asset register", left, top);
@@ -770,38 +916,72 @@ export async function generateAssetsPdf(args: {
     .fontSize(8.5)
     .fillColor("#4b5f78")
     .text(
-      `${args.companyName} | Generated ${args.generatedAt} | ${args.rows.length} asset${args.rows.length === 1 ? "" : "s"}`,
+      `${args.companyName}  |  Generated ${args.generatedAt}  |  ${args.rows.length} asset${args.rows.length === 1 ? "" : "s"}`,
       left,
-      top + 22,
+      top + 21,
       { width: tableWidth, lineBreak: false, ellipsis: true },
     );
 
-  let y = drawHeader(top + 44);
+  let y = drawHeader(top + 40);
   if (!args.rows.length) {
     doc.font("Helvetica").fontSize(9).fillColor("#4b5f78").text("No assets match the current filters.", left + 4, y + 10);
   }
-  const bottomLimit = doc.page.height - 44;
+  const bottomLimit = doc.page.height - 38;
   args.rows.forEach((row, index) => {
+    // Compute dynamic row height so Asset ID and Name wrap cleanly instead of truncating.
+    let contentHeight = minRowHeight - cellPadY * 2;
+    for (const col of columns) {
+      const raw = row[col.key];
+      const text = raw === null || raw === undefined || String(raw).trim() === "" ? "—" : String(raw);
+      const isId = col.key === "assetNumber";
+      const wrap = isId || col.key === "name" || col.key === "serialNumber" || col.key === "holderName" || col.key === "location";
+      if (!wrap) continue;
+      doc.font(isId ? "Helvetica-Bold" : "Helvetica").fontSize(isId ? idFontSize : bodyFontSize);
+      const h = doc.heightOfString(text, { width: Math.max(col.width - cellPadX * 2, 12) });
+      if (h > contentHeight) contentHeight = h;
+    }
+    const rowHeight = Math.min(Math.max(Math.ceil(contentHeight) + cellPadY * 2, minRowHeight), 42);
+
     if (y + rowHeight > bottomLimit) {
       doc.addPage();
       y = drawHeader(top);
     }
+
     if (index % 2 === 1) {
       doc.save();
-      doc.rect(left, y, tableWidth, rowHeight).fill("#f2f5f9");
+      doc.rect(left, y, tableWidth, rowHeight).fill("#f8fafc");
       doc.restore();
     }
+
     let x = left;
-    doc.font("Helvetica").fontSize(7.5).fillColor("#0b1f3a");
     for (const col of columns) {
-      const value = row[col.key];
-      doc.text(value === null || value === undefined ? "" : String(value), x + 4, y + 5, {
-        width: col.width - 8,
-        lineBreak: false,
-        ellipsis: true,
-      });
+      const raw = row[col.key];
+      const text = raw === null || raw === undefined || String(raw).trim() === "" ? "—" : String(raw);
+      const isId = col.key === "assetNumber";
+      const wrap = isId || col.key === "name" || col.key === "serialNumber" || col.key === "holderName" || col.key === "location";
+      doc
+        .font(isId ? "Helvetica-Bold" : "Helvetica")
+        .fontSize(isId ? idFontSize : bodyFontSize)
+        .fillColor(isId ? "#0b1f3a" : "#1e293b")
+        .text(text, x + cellPadX, y + cellPadY, {
+          width: Math.max(col.width - cellPadX * 2, 12),
+          height: rowHeight - cellPadY * 2 + 1,
+          lineBreak: wrap,
+          ellipsis: true,
+        });
       x += col.width;
     }
+
+    // Subtle row separator line for clear scanning
+    doc
+      .save()
+      .lineWidth(0.35)
+      .strokeColor("#e2e8f0")
+      .moveTo(left, y + rowHeight)
+      .lineTo(left + tableWidth, y + rowHeight)
+      .stroke()
+      .restore();
+
     y += rowHeight;
   });
 
@@ -812,7 +992,7 @@ export async function generateAssetsPdf(args: {
       .font("Helvetica")
       .fontSize(7)
       .fillColor("#6b7f95")
-      .text(`Page ${i + 1} of ${range.count}`, left, doc.page.height - 30, {
+      .text(`Page ${i + 1} of ${range.count}`, left, doc.page.height - 26, {
         width: tableWidth,
         align: "right",
         lineBreak: false,

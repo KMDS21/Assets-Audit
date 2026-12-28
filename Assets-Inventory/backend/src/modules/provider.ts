@@ -1,6 +1,7 @@
 /* Provider team management (super admin): provider managers and company assignments. */
 import { Router } from "express";
 import { managerCompaniesSchema, managerCreateSchema, managerUpdateSchema } from "@assetflow/shared";
+import { invalidateActorCache } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
 import { badRequest, notFound } from "../lib/errors.ts";
 import { ah, body, uuidParam } from "../lib/http.ts";
@@ -149,6 +150,7 @@ export function providerRouter(): Router {
         });
         return managerPayload(tx, id);
       });
+      invalidateActorCache(id);
       res.json(updated);
     }),
   );
@@ -197,6 +199,7 @@ export function providerRouter(): Router {
         });
         return managerPayload(tx, id);
       });
+      invalidateActorCache(id);
       res.json(result);
     }),
   );
@@ -231,6 +234,7 @@ export function providerRouter(): Router {
           summary: `Deleted provider manager ${target.name}`,
         });
       });
+      invalidateActorCache(id);
       res.status(204).send();
     }),
   );

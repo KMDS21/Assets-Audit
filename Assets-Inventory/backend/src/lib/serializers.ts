@@ -357,6 +357,7 @@ export const movementInclude = {
   asset: {
     select: {
       id: true,
+      publicId: true,
       assetNumber: true,
       name: true,
       companyId: true,

@@ -40,7 +40,6 @@ function SimpleModal({ open, title, sub, onClose, onSubmit, submitLabel = "Save"
 function CatalogueTab({ companyId, onChange, view = "categories" }) {
   const { toast, confirm } = useApp();
   const categories = useApi((signal) => api(`/companies/${companyId}/categories`, { signal }), [companyId]);
-  const types = useApi((signal) => api(`/companies/${companyId}/asset-types`, { signal }), [companyId]);
   const [modal, setModal] = useState(null);
   const [form, setForm] = useState({ code: "", name: "", numberingPattern: "", categoryId: "", categoryText: "" });
   const [extraFields, setExtraFields] = useState([]);
@@ -121,9 +120,15 @@ function CatalogueTab({ companyId, onChange, view = "categories" }) {
   const submit = async (e) => {
     e.preventDefault();
     setError("");
-    if (modal.kind === "type" && !form.categoryId) {
-      setError("Choose a category from the list or type its exact name.");
-      return;
+    if (modal.kind === "type") {
+      if (!form.categoryId) {
+        setError("Choose a category from the list or type its exact name.");
+        return;
+      }
+      if (!/^[A-Za-z]+$/.test(form.code.trim())) {
+        setError("Use letters only for the asset type tag (e.g. CAM, LAP, MON — no numbers).");
+        return;
+      }
     }
     setBusy(true);
     try {
@@ -146,7 +151,7 @@ function CatalogueTab({ companyId, onChange, view = "categories" }) {
         const body = { categoryId: form.categoryId, code: form.code, name: form.name, fields };
         if (modal.row) await api(`/companies/${companyId}/asset-types/${modal.row.id}`, { method: "PATCH", body });
         else await api(`/companies/${companyId}/asset-types`, { method: "POST", body });
-        types.reload();
+        categories.reload();
       }
       toast("Catalogue saved");
       setModal(null);
@@ -165,7 +170,6 @@ function CatalogueTab({ companyId, onChange, view = "categories" }) {
       await api(`/companies/${companyId}/categories/${c.id}`, { method: "DELETE" });
       toast("Category deleted");
       categories.reload();
-      types.reload();
     } catch (err) {
       toast(err?.message || "The category could not be deleted.", "error");
     }
@@ -176,14 +180,16 @@ function CatalogueTab({ companyId, onChange, view = "categories" }) {
     try {
       await api(`/companies/${companyId}/asset-types/${t.id}`, { method: "DELETE" });
       toast("Asset type deleted");
-      types.reload();
+      categories.reload();
     } catch (err) {
       toast(err?.message || "The asset type could not be deleted.", "error");
     }
   };
 
   const catItems = categories.data?.items || [];
-  const typeItems = types.data?.items || [];
+  const typeItems = catItems.flatMap((c) =>
+    (c.types || []).map((t) => ({ ...t, category: { id: c.id, code: c.code, name: c.name } })),
+  );
   return (
     <>
       {view === "categories" ? (
@@ -218,7 +224,7 @@ function CatalogueTab({ companyId, onChange, view = "categories" }) {
             <div><h3>Asset types</h3><p>Laptop, monitor, desk — the {`{TYPE}`} token.</p></div>
             <button type="button" className="btn primary sm" onClick={() => openType(null)} disabled={!catItems.length}><Icon name="plus" size={15} /> Add</button>
           </div>
-          {types.loading && !types.data ? <LoadingPanel /> : types.error && !types.data ? <ErrorPanel error={types.error} onRetry={types.reload} /> : (
+          {categories.loading && !categories.data ? <LoadingPanel /> : categories.error && !categories.data ? <ErrorPanel error={categories.error} onRetry={categories.reload} /> : (
             <div className="table-wrap">
               <table className="data compact">
                 <thead><tr><th>Code</th><th>Name</th><th>Category</th><th>Extra fields</th><th aria-label="Actions" /></tr></thead>
@@ -268,9 +274,33 @@ function CatalogueTab({ companyId, onChange, view = "categories" }) {
           </>
         ) : null}
         <div className="form-grid two">
-          <div className="field"><label>Code *</label><input value={form.code} onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))} maxLength={20} required /></div>
-          <div className="field"><label>Name *</label><input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} maxLength={160} required /></div>
-          {modal?.kind === "category" ? <div className="field full"><label>Numbering pattern override</label><input className="mono" value={form.numberingPattern} onChange={(e) => setForm((f) => ({ ...f, numberingPattern: e.target.value }))} maxLength={120} placeholder="Leave blank for the company pattern" /></div> : null}
+          <div className="field">
+            <label>{modal?.kind === "type" ? "Asset type tag *" : "Code *"}</label>
+            <input
+              className="mono"
+              value={form.code}
+              onChange={(e) => {
+                const raw = e.target.value.toUpperCase();
+                const cleaned = modal?.kind === "type" ? raw.replace(/[^A-Z]/g, "") : raw;
+                setForm((f) => ({ ...f, code: cleaned }));
+              }}
+              placeholder={modal?.kind === "type" ? "e.g. CAM, LAP, MON" : "e.g. IT"}
+              pattern={modal?.kind === "type" ? "[A-Za-z]+" : undefined}
+              maxLength={20}
+              required
+            />
+            {modal?.kind === "type" ? (
+              <small>Letters only (e.g. CAM, LAP, MON). Do not add numbers like 001 — the sequence is added automatically.</small>
+            ) : null}
+          </div>
+          <div className="field"><label>Name *</label><input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder={modal?.kind === "type" ? "e.g. Camera, Laptop, Monitor" : "e.g. IT Equipment"} maxLength={160} required /></div>
+          {modal?.kind === "category" ? (
+            <div className="field full">
+              <label>Custom tag format (optional)</label>
+              <input className="mono" value={form.numberingPattern} onChange={(e) => setForm((f) => ({ ...f, numberingPattern: e.target.value.toUpperCase() }))} maxLength={120} placeholder="Leave blank to use company default" />
+              <small>Override the company asset number format for this category only (for example <code className="mono">{`{COMPANY}/{CAT}/{SEQ:4}`}</code>).</small>
+            </div>
+          ) : null}
         </div>
         {modal?.kind === "type" ? (
           <div className="field-builder">
@@ -324,43 +354,163 @@ function CatalogueTab({ companyId, onChange, view = "categories" }) {
   );
 }
 
+const PATTERN_PRESETS = [
+  { id: "standard", label: "Standard", desc: "Company, category & type", pattern: "{COMPANY}/{CAT}/{TYPE}{SEQ:3}" },
+  { id: "location", label: "By location", desc: "Company, location, category & type", pattern: "{COMPANY}/{SITE}/{CAT}/{TYPE}{SEQ:3}" },
+];
+
+const PATTERN_TOKENS = [
+  { token: "{COMPANY}", label: "Company", sampleKey: "company" },
+  { token: "{SITE}", label: "Location", sampleKey: "site" },
+  { token: "{CAT}", label: "Category", sampleKey: "cat" },
+  { token: "{TYPE}", label: "Asset type", sampleKey: "type" },
+  { token: "{YYYY}", label: "Year (4-digit)", sampleKey: "yyyy" },
+  { token: "{YY}", label: "Year (2-digit)", sampleKey: "yy" },
+  { token: "{MM}", label: "Month", sampleKey: "mm" },
+  { token: "{SEQ:3}", label: "Counter (001)", sampleKey: "seq3" },
+  { token: "{SEQ:4}", label: "Counter (0001)", sampleKey: "seq4" },
+];
+
+const WARRANTY_DAY_PRESETS = [30, 60, 90, 180];
+
+function analyzePatternLocally(rawPattern, sample) {
+  const pattern = String(rawPattern || "").trim().toUpperCase();
+  if (!pattern) {
+    return { valid: false, error: "Enter a tag format or choose a preset above.", example: "" };
+  }
+  const tokens = pattern.match(/\{[^}]*\}/g) || [];
+  let seqCount = 0;
+  for (const tok of tokens) {
+    const seqMatch = /^\{SEQ:(\d+)\}$/.exec(tok);
+    if (seqMatch) {
+      const width = Number(seqMatch[1]);
+      if (width < 1 || width > 8) {
+        return { valid: false, error: `Counter width in ${tok} must be between 1 and 8 digits.`, example: "" };
+      }
+      seqCount += 1;
+      continue;
+    }
+    if (!["{COMPANY}", "{SITE}", "{CAT}", "{TYPE}", "{YYYY}", "{YY}", "{MM}"].includes(tok)) {
+      return { valid: false, error: `Unknown block ${tok}. Use the building blocks below.`, example: "" };
+    }
+  }
+  if (/[{}]/.test(pattern.replace(/\{[^}]*\}/g, ""))) {
+    return { valid: false, error: "Unclosed curly brace in format.", example: "" };
+  }
+  if (seqCount === 0) {
+    return { valid: false, error: "Add one counter block such as {SEQ:3} so every asset gets a unique number.", example: "" };
+  }
+  if (seqCount > 1) {
+    return { valid: false, error: "Use only one counter block ({SEQ:n}) in the format.", example: "" };
+  }
+  const example = pattern
+    .replaceAll("{COMPANY}", sample.company)
+    .replaceAll("{SITE}", sample.site)
+    .replaceAll("{CAT}", sample.cat)
+    .replaceAll("{TYPE}", sample.type)
+    .replaceAll("{YYYY}", sample.yyyy)
+    .replaceAll("{YY}", sample.yy)
+    .replaceAll("{MM}", sample.mm)
+    .replace(/\{SEQ:(\d+)\}/, (_, w) => "1".padStart(Number(w), "0"));
+  return { valid: true, error: "", example };
+}
+
 function SettingsTab({ companyId, onChange }) {
-  const { toast } = useApp();
+  const { activeCompany, toast } = useApp();
   const info = useApi((signal) => api(`/companies/${companyId}/settings`, { signal }), [companyId]);
   const refs = useApi(async (signal) => {
-    const [categories, types, locations] = await Promise.all([
+    const [categories, locations] = await Promise.all([
       api(`/companies/${companyId}/categories`, { signal }),
-      api(`/companies/${companyId}/asset-types`, { signal }),
       api(`/companies/${companyId}/locations`, { signal }),
     ]);
-    return { categories: categories.items || [], types: types.items || [], locations: locations.items || [] };
+    const categoryItems = categories.items || [];
+    const typeItems = categoryItems.flatMap((c) =>
+      (c.types || []).map((t) => ({ ...t, category: { id: c.id, code: c.code, name: c.name } })),
+    );
+    return { categories: categoryItems, types: typeItems, locations: locations.items || [] };
   }, [companyId]);
   const [form, setForm] = useState({ assetNumberPattern: "", warrantyWarnDays: 90, foundPageEnabled: false });
+  const [savedForm, setSavedForm] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [preview, setPreview] = useState({ typeId: "", locationId: "", pattern: "", count: 3 });
+  const [previewOpts, setPreviewOpts] = useState({ typeId: "", locationId: "", count: 3 });
+  const [previewBusy, setPreviewBusy] = useState(false);
   const [previewResult, setPreviewResult] = useState(null);
   const [previewError, setPreviewError] = useState("");
 
   useEffect(() => {
     if (info.data) {
-      setForm({
+      const next = {
         assetNumberPattern: info.data.assetNumberPattern || "",
         warrantyWarnDays: info.data.warrantyWarnDays ?? 90,
         foundPageEnabled: Boolean(info.data.foundPageEnabled),
-      });
-      setPreview((p) => ({ ...p, pattern: info.data.assetNumberPattern || "" }));
+      };
+      setForm(next);
+      setSavedForm(next);
+      setPreviewResult(null);
+      setPreviewError("");
     }
   }, [info.data]);
 
+  const data = refs.data || { categories: [], types: [], locations: [] };
+  const selectedType = data.types.find((t) => t.id === previewOpts.typeId) || data.types[0] || null;
+  const selectedLocation = data.locations.find((l) => l.id === previewOpts.locationId) || data.locations.find((l) => l.isActive) || data.locations[0] || null;
+  const now = new Date();
+  const sample = {
+    company: (activeCompany?.code || "ACME").toUpperCase(),
+    site: (selectedLocation?.code || "HQ").toUpperCase(),
+    cat: (selectedType?.category?.code || data.categories[0]?.code || "IT").toUpperCase(),
+    type: (selectedType?.code || "LAP").toUpperCase(),
+    yyyy: String(now.getUTCFullYear()),
+    yy: String(now.getUTCFullYear()).slice(-2),
+    mm: String(now.getUTCMonth() + 1).padStart(2, "0"),
+    seq3: "001",
+    seq4: "0001",
+  };
+  const liveCheck = analyzePatternLocally(form.assetNumberPattern, sample);
+  const isDirty = Boolean(
+    savedForm &&
+      (form.assetNumberPattern !== savedForm.assetNumberPattern ||
+        Number(form.warrantyWarnDays) !== Number(savedForm.warrantyWarnDays) ||
+        Boolean(form.foundPageEnabled) !== Boolean(savedForm.foundPageEnabled)),
+  );
+
+  const setPattern = (nextPattern) => {
+    setForm((f) => ({ ...f, assetNumberPattern: nextPattern.toUpperCase() }));
+    setPreviewResult(null);
+    setPreviewError("");
+  };
+
+  const insertToken = (token) => {
+    const isSeq = /^\{SEQ:\d+\}$/.test(token);
+    setForm((f) => {
+      const current = (f.assetNumberPattern || "").toUpperCase();
+      if (isSeq && /\{SEQ:\d+\}/.test(current)) {
+        return { ...f, assetNumberPattern: current.replace(/\{SEQ:\d+\}/, token) };
+      }
+      const needsSep = current && !/\/$/.test(current) && !isSeq;
+      return { ...f, assetNumberPattern: `${current}${needsSep ? "/" : ""}${token}` };
+    });
+    setPreviewResult(null);
+    setPreviewError("");
+  };
+
   const save = async (e) => {
     e.preventDefault();
+    if (!liveCheck.valid) {
+      setError(liveCheck.error);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       await api(`/companies/${companyId}/settings`, {
         method: "PATCH",
-        body: { assetNumberPattern: form.assetNumberPattern, warrantyWarnDays: Number(form.warrantyWarnDays), foundPageEnabled: form.foundPageEnabled },
+        body: {
+          assetNumberPattern: form.assetNumberPattern.trim().toUpperCase(),
+          warrantyWarnDays: Number(form.warrantyWarnDays),
+          foundPageEnabled: form.foundPageEnabled,
+        },
       });
       toast("Settings saved");
       info.reload();
@@ -373,65 +523,249 @@ function SettingsTab({ companyId, onChange }) {
   };
 
   const runPreview = async () => {
+    if (!liveCheck.valid) {
+      setPreviewError(liveCheck.error);
+      return;
+    }
+    setPreviewBusy(true);
     setPreviewError("");
     setPreviewResult(null);
     try {
       const r = await api(`/companies/${companyId}/settings/numbering/preview`, {
         method: "POST",
-        body: { pattern: preview.pattern || form.assetNumberPattern, typeId: preview.typeId || undefined, locationId: preview.locationId || undefined, count: Number(preview.count) || 3 },
+        body: {
+          pattern: form.assetNumberPattern.trim().toUpperCase(),
+          typeId: previewOpts.typeId || undefined,
+          locationId: previewOpts.locationId || undefined,
+          count: Number(previewOpts.count) || 3,
+        },
       });
       setPreviewResult(r);
     } catch (err) {
       setPreviewError(err?.message || "Preview failed.");
+    } finally {
+      setPreviewBusy(false);
     }
   };
 
   if (info.loading && !info.data) return <LoadingPanel />;
   if (info.error && !info.data) return <ErrorPanel error={info.error} onRetry={info.reload} />;
-  const data = refs.data || { categories: [], types: [], locations: [] };
+
   return (
-    <div className="grid-2">
-      <section className="panel">
-        <div className="panel-head"><div><h3>Company settings</h3><p>Number pattern, warranty window and found-asset page.</p></div></div>
-        <form className="form-stack" onSubmit={save}>
-          <div className="field">
-            <label>Asset number pattern *</label>
-            <input className="mono" value={form.assetNumberPattern} onChange={(e) => { setForm((f) => ({ ...f, assetNumberPattern: e.target.value.toUpperCase() })); setPreview((p) => ({ ...p, pattern: e.target.value.toUpperCase() })); }} maxLength={120} required />
-            <small>Tokens: {`{COMPANY} {SITE} {CAT} {TYPE} {YYYY} {YY} {MM} {SEQ:n}`} — exactly one sequence token.</small>
-          </div>
-          <div className="field">
-            <label>Warranty warning window (days)</label>
-            <input type="number" min="0" max="3650" value={form.warrantyWarnDays} onChange={(e) => setForm((f) => ({ ...f, warrantyWarnDays: e.target.value }))} />
-          </div>
-          <label className="check-line">
-            <input type="checkbox" checked={form.foundPageEnabled} onChange={(e) => setForm((f) => ({ ...f, foundPageEnabled: e.target.checked }))} />
-            <span>Show a found-asset contact page when an outsider scans a QR code</span>
-          </label>
-          <div className="error-text" role="alert">{error}</div>
-          <div className="form-actions"><button type="submit" className="btn primary" disabled={busy}>{busy ? "Saving…" : "Save settings"}</button></div>
-        </form>
-      </section>
-      <section className="panel">
-        <div className="panel-head"><div><h3>Number preview</h3><p>Test a pattern before changing the live setting.</p></div></div>
-        <div className="form-stack">
-          <div className="field"><label>Pattern to test</label><input className="mono" value={preview.pattern} onChange={(e) => setPreview((p) => ({ ...p, pattern: e.target.value.toUpperCase() }))} maxLength={120} /></div>
-          <div className="form-grid two">
-            <div className="field"><label>Type</label><select value={preview.typeId} onChange={(e) => setPreview((p) => ({ ...p, typeId: e.target.value }))}><option value="">First type</option>{data.types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></div>
-            <div className="field"><label>Location</label><select value={preview.locationId} onChange={(e) => setPreview((p) => ({ ...p, locationId: e.target.value }))}><option value="">First active location</option>{data.locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select></div>
-            <div className="field"><label>How many</label><input type="number" min="1" max="10" value={preview.count} onChange={(e) => setPreview((p) => ({ ...p, count: e.target.value }))} /></div>
-          </div>
-          <div className="form-actions"><button type="button" className="btn subtle" onClick={runPreview}>Preview numbers</button></div>
-          {previewError ? <div className="notice danger">{previewError}</div> : null}
-          {previewResult ? (
-            <div className="notice success">
-              <b className="mono">{previewResult.pattern}</b>
-              <p className="mono spaced-top">{previewResult.preview?.join(" · ")}</p>
-              <p className="muted small">Series key {previewResult.seriesKey} · next #{previewResult.nextValue}</p>
+    <form className="form-stack" onSubmit={save}>
+      <div className="grid-2">
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <h3>Asset tag numbering</h3>
+              <p>Choose how new asset numbers are generated automatically. Existing asset numbers never change.</p>
             </div>
-          ) : null}
-        </div>
-      </section>
-    </div>
+          </div>
+
+          <div className="form-stack">
+            <div className={`pattern-preview-box ${liveCheck.valid ? "is-valid" : "is-invalid"}`}>
+              <span className="pattern-preview-label">Example asset tag</span>
+              {liveCheck.valid ? (
+                <>
+                  <strong className="pattern-preview-tag mono">{liveCheck.example}</strong>
+                  <small>
+                    Using {sample.company} · {selectedType ? selectedType.name : "sample type"} · {selectedLocation ? selectedLocation.name : "sample location"}
+                  </small>
+                </>
+              ) : (
+                <small className="pattern-preview-err">{liveCheck.error}</small>
+              )}
+            </div>
+
+            <div className="field">
+              <label>Quick formats</label>
+              <div className="preset-grid">
+                {PATTERN_PRESETS.map((preset) => {
+                  const active = form.assetNumberPattern.trim().toUpperCase() === preset.pattern;
+                  const sampleTag = analyzePatternLocally(preset.pattern, sample).example;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`preset-card ${active ? "active" : ""}`}
+                      onClick={() => setPattern(preset.pattern)}
+                    >
+                      <b>{preset.label}</b>
+                      <span className="mono">{sampleTag}</span>
+                      <small>{preset.desc}</small>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="assetNumberPattern">Custom format *</label>
+              <input
+                id="assetNumberPattern"
+                className="mono"
+                value={form.assetNumberPattern}
+                onChange={(e) => setPattern(e.target.value)}
+                maxLength={120}
+                required
+              />
+              <small>Click a building block below to add it, using <code className="mono">/</code> to separate parts.</small>
+            </div>
+
+            <div className="field">
+              <label>Building blocks</label>
+              <div className="token-chip-grid">
+                {PATTERN_TOKENS.map((item) => (
+                  <button
+                    key={item.token}
+                    type="button"
+                    className="token-chip"
+                    onClick={() => insertToken(item.token)}
+                    title={`Insert ${item.token}`}
+                  >
+                    <span>{item.label}</span>
+                    <code className="mono">{sample[item.sampleKey]}</code>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="live-preview-section">
+              <div className="live-preview-head">
+                <div>
+                  <b>Check next live numbers</b>
+                  <small>See the exact next numbers that will be assigned from the database counter.</small>
+                </div>
+                <button type="button" className="btn subtle sm" onClick={runPreview} disabled={previewBusy || !liveCheck.valid}>
+                  {previewBusy ? "Checking…" : "Check next numbers"}
+                </button>
+              </div>
+              <div className="form-grid three">
+                <div className="field">
+                  <label htmlFor="previewType">Asset type</label>
+                  <select id="previewType" value={previewOpts.typeId} onChange={(e) => setPreviewOpts((p) => ({ ...p, typeId: e.target.value }))}>
+                    <option value="">{data.types[0] ? `Default (${data.types[0].name})` : "First type"}</option>
+                    {data.types.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.code})</option>)}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="previewLocation">Location</label>
+                  <select id="previewLocation" value={previewOpts.locationId} onChange={(e) => setPreviewOpts((p) => ({ ...p, locationId: e.target.value }))}>
+                    <option value="">{selectedLocation ? `Default (${selectedLocation.name})` : "First active location"}</option>
+                    {data.locations.map((l) => <option key={l.id} value={l.id}>{l.name} ({l.code})</option>)}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="previewCount">Show</label>
+                  <input id="previewCount" type="number" min="1" max="10" value={previewOpts.count} onChange={(e) => setPreviewOpts((p) => ({ ...p, count: e.target.value }))} />
+                </div>
+              </div>
+              {previewError ? <div className="notice danger">{previewError}</div> : null}
+              {previewResult ? (
+                <div className="notice success">
+                  <b>Next {previewResult.preview?.length || 0} asset number{(previewResult.preview?.length || 0) === 1 ? "" : "s"}</b>
+                  <div className="chip-row spaced-top">
+                    {(previewResult.preview || []).map((num) => (
+                      <span key={num} className="pill green mono">{num}</span>
+                    ))}
+                  </div>
+                  <p className="muted small spaced-top">
+                    Counter starts at #{previewResult.nextValue} for this combination. Saving does not change existing assets.
+                  </p>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <h3>Warranty alerts &amp; QR scan page</h3>
+              <p>Control when warranties are flagged and what outsiders see when scanning a QR label.</p>
+            </div>
+          </div>
+
+          <div className="form-stack">
+            <div className="setting-card">
+              <div className="field">
+                <label htmlFor="warrantyWarnDays">Warranty expiry warning (days)</label>
+                <div className="inline-input-row">
+                  <input
+                    id="warrantyWarnDays"
+                    type="number"
+                    min="0"
+                    max="3650"
+                    value={form.warrantyWarnDays}
+                    onChange={(e) => setForm((f) => ({ ...f, warrantyWarnDays: e.target.value }))}
+                  />
+                  <div className="chip-row">
+                    {WARRANTY_DAY_PRESETS.map((days) => (
+                      <button
+                        key={days}
+                        type="button"
+                        className={`btn sm ${Number(form.warrantyWarnDays) === days ? "primary" : "subtle"}`}
+                        onClick={() => setForm((f) => ({ ...f, warrantyWarnDays: days }))}
+                      >
+                        {days}d
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <small>
+                  Assets whose warranty ends within <b>{Number(form.warrantyWarnDays) || 0} days</b> are highlighted as <b>Expiring soon</b> in the register and reports. Set to 0 to turn off early warnings.
+                </small>
+              </div>
+            </div>
+
+            <div className="setting-card">
+              <label className="check-line setting-toggle">
+                <input
+                  type="checkbox"
+                  checked={form.foundPageEnabled}
+                  onChange={(e) => setForm((f) => ({ ...f, foundPageEnabled: e.target.checked }))}
+                />
+                <span>
+                  <b>Public &ldquo;Found asset&rdquo; page on QR scan</b>
+                  <small>
+                    {form.foundPageEnabled
+                      ? "Enabled: anyone scanning a lost asset's QR code without signing in sees a safe public page with the company name so they can return it. Internal holder and asset details stay hidden."
+                      : "Disabled: scanning an asset QR code asks the person to sign in before anything is shown."}
+                  </small>
+                </span>
+              </label>
+            </div>
+
+            {error ? <div className="notice danger" role="alert">{error}</div> : null}
+
+            <div className="settings-save-bar">
+              <span className="muted small">
+                {isDirty ? "You have unsaved changes." : "All settings are saved."}
+              </span>
+              <div className="toolbar-inline">
+                {isDirty && savedForm ? (
+                  <button
+                    type="button"
+                    className="btn subtle"
+                    onClick={() => {
+                      setForm(savedForm);
+                      setError("");
+                      setPreviewResult(null);
+                      setPreviewError("");
+                    }}
+                  >
+                    Reset
+                  </button>
+                ) : null}
+                <button type="submit" className="btn primary" disabled={busy || !liveCheck.valid}>
+                  {busy ? "Saving…" : "Save settings"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </form>
   );
 }
 
