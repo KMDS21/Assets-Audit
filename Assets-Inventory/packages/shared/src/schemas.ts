@@ -134,16 +134,32 @@ export const assetTypeFieldInputSchema = z.object({
   isRequired: z.boolean().optional(),
 });
 
+const assetTypeCode = z.preprocess(
+  emptyToUndefined,
+  z
+    .string()
+    .trim()
+    .min(1, "Type code is required.")
+    .max(20)
+    .regex(/^[A-Za-z]+$/, "Use letters only for the asset type tag (e.g. CAM, LAP, MON — no numbers)."),
+);
+
 export const assetTypeSchema = z.object({
   categoryId: uuidSchema,
-  code: requiredCode("Type code", 20),
+  code: assetTypeCode,
   name: requiredText("Type name", 160),
   fields: z.array(assetTypeFieldInputSchema).max(100).optional(),
 });
 
 export const assetTypeUpdateSchema = z.object({
   categoryId: uuidSchema.optional(),
-  code: z.string().trim().min(1).max(20).optional(),
+  code: z
+    .string()
+    .trim()
+    .min(1, "Type code is required.")
+    .max(20)
+    .regex(/^[A-Za-z]+$/, "Use letters only for the asset type tag (e.g. CAM, LAP, MON — no numbers).")
+    .optional(),
   name: z.string().trim().min(1).max(160).optional(),
   fields: z.array(assetTypeFieldInputSchema).max(100).optional(),
 });
