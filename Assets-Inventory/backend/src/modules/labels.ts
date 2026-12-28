@@ -7,9 +7,9 @@ import { authorizeCompany, loadActor, type AccessContext } from "../lib/access.t
 import { loadAssetForActor, canViewAllAssets } from "../lib/asset-service.ts";
 import { badRequest, notFound, unauthorized } from "../lib/errors.ts";
 import { ah, query, uuidParam } from "../lib/http.ts";
-import { generateLabelsPdf, generateQrPng } from "../lib/pdf.ts";
+import { generateLabelsPdf, generateQrPng, type LabelInput } from "../lib/pdf.ts";
 import { withScopedDb, withSystemDb } from "../lib/prisma.ts";
-import { assetInclude } from "../lib/serializers.ts";
+import { assetInclude, type AssetFull } from "../lib/serializers.ts";
 import { buildAssetWhere, assetOrderBy } from "../services/asset-query.service.ts";
 import { requireAuth, requireFeature, requirePermission, requirePlatform } from "../middleware/auth.ts";
 import { verifyAccessToken } from "../lib/tokens.ts";
@@ -40,6 +40,25 @@ function sendPdf(res: Parameters<Parameters<typeof ah>[0]>[1], buffer: Buffer, f
   res.send(buffer);
 }
 
+function toLabelInput(asset: AssetFull): LabelInput {
+  return {
+    assetNumber: asset.assetNumber,
+    assetName: asset.name,
+    companyName: asset.company.name,
+    categoryName: asset.type?.category?.name || null,
+    typeName: asset.type?.name || null,
+    brand: asset.brand || null,
+    model: asset.model || null,
+    serialNumber: asset.serialNumber || null,
+    qrUrl: qrUrlFor(asset.publicId),
+    locationName: asset.location?.name || null,
+    locationCode: asset.location?.code || null,
+    holderName: asset.holder?.name || null,
+    holderEmployeeNo: asset.holder?.employeeNo || null,
+    holderDepartment: asset.holder?.department || null,
+  };
+}
+
 /** Routes under /assets for labels and QR images (mounted before the generic asset routes). */
 export function labelsRouter(): Router {
   const router = Router();
@@ -59,14 +78,7 @@ export function labelsRouter(): Router {
           const ids = parseIdList(q.ids);
           for (const id of ids) {
             const asset = await loadAssetForActor(tx, actor, uuidParam(id, "Asset"));
-            out.push({
-              assetNumber: asset.assetNumber,
-              companyName: asset.company.name,
-              qrUrl: qrUrlFor(asset.publicId),
-              locationName: asset.location?.name || null,
-              holderName: asset.holder?.name || null,
-              holderEmployeeNo: asset.holder?.employeeNo || null,
-            });
+            out.push(toLabelInput(asset));
           }
           return out;
         }
@@ -81,14 +93,7 @@ export function labelsRouter(): Router {
           take: 5000,
         });
         for (const asset of assets) {
-          out.push({
-            assetNumber: asset.assetNumber,
-            companyName: asset.company.name,
-            qrUrl: qrUrlFor(asset.publicId),
-            locationName: asset.location?.name || null,
-            holderName: asset.holder?.name || null,
-            holderEmployeeNo: asset.holder?.employeeNo || null,
-          });
+          out.push(toLabelInput(asset));
         }
         return out;
       });
@@ -109,14 +114,7 @@ export function labelsRouter(): Router {
       const id = uuidParam(req.params.id, "Asset");
       const label = await withScopedDb(actor, async (tx) => {
         const asset = await loadAssetForActor(tx, actor, id);
-        return {
-          assetNumber: asset.assetNumber,
-          companyName: asset.company.name,
-          qrUrl: qrUrlFor(asset.publicId),
-          locationName: asset.location?.name || null,
-          holderName: asset.holder?.name || null,
-          holderEmployeeNo: asset.holder?.employeeNo || null,
-        };
+        return toLabelInput(asset);
       });
       const pdf = await generateLabelsPdf([label]);
       sendPdf(res, pdf, `label-${label.assetNumber.replace(/[^A-Za-z0-9_-]+/g, "-")}.pdf`);
