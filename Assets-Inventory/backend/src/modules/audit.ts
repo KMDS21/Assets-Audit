@@ -78,15 +78,14 @@ export function auditRouter(): Router {
           if (search) and.push(search);
         }
         const where: Prisma.AuditLogWhereInput = and.length ? { AND: and } : {};
-        const [total, rows] = await Promise.all([
-          tx.auditLog.count({ where }),
-          tx.auditLog.findMany({
-            where,
-            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-            skip,
-            take,
-          }),
-        ]);
+        const rows = await tx.auditLog.findMany({
+          where,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          skip,
+          take,
+        });
+        const total =
+          skip === 0 && rows.length < take ? rows.length : await tx.auditLog.count({ where });
         return {
           items: rows.map(serializeAuditLog),
           total,

@@ -7,7 +7,7 @@ import { ASSET_CONDITIONS, ASSET_STATUSES } from "@assetflow/shared";
 import { authorizeCompany, type AccessContext } from "../lib/access.ts";
 import { badRequest } from "../lib/errors.ts";
 import { addDays, formatDateOnly, looksLikeUuid, todayUTC } from "../lib/http.ts";
-import { countCompanyLocations, listCompanyLocations } from "../lib/locations.ts";
+import { listCompanyLocations } from "../lib/locations.ts";
 import { withScopedDb, type Db } from "../lib/prisma.ts";
 import { movementInclude, serializeMovement } from "../lib/serializers.ts";
 import { deriveWarrantyState, warrantyDaysLeft } from "../lib/warranty.ts";
@@ -37,7 +37,8 @@ type WarrantyCounts = {
 
 type WarrantySummaryRow = WarrantyCounts;
 
-type GroupRow = { key: string; count: number };
+type SummaryDimRow = { dim: string; key: string; count: number };
+type CompanyEntityCountsRow = { holders: number; users: number; assets: number };
 
 export type WarrantyReportRow = {
   id: string;
@@ -173,57 +174,63 @@ export async function computeCompanySummary(
   const today = dateOnly(todayUTC());
   const warn = dateOnly(addDays(todayUTC(), company.warrantyWarnDays));
   const baseWhere = whereSql(assetWhereConditions(actor, company.id));
-  const emptyWarrantyRow = emptyWarrantyCounts();
 
-  const [
-    locations,
-    categories,
-    holdersCount,
-    usersCount,
-    assetsCount,
-    locationsCount,
-    statusRows,
-    conditionRows,
-    warrantyRows,
-    locationRows,
-    categoryRows,
-  ] = await Promise.all([
+  const [locations, categories, entityCountRows, dimRows] = await Promise.all([
     listCompanyLocations(tx, company.id),
     tx.assetCategory.findMany({ where: { companyId: company.id }, orderBy: { code: "asc" } }),
-    tx.holder.count({ where: { companyId: company.id } }),
-    tx.user.count({ where: { companyId: company.id, deletedAt: null } }),
-    tx.asset.count({ where: { companyId: company.id, deletedAt: null } }),
-    countCompanyLocations(tx, company.id),
+    tx.$queryRaw<CompanyEntityCountsRow[]>(
+      Prisma.sql`
+        SELECT
+          (SELECT COUNT(*)::int FROM "holders" WHERE "companyId" = ${company.id}::uuid) AS holders,
+          (SELECT COUNT(*)::int FROM "users" WHERE "companyId" = ${company.id}::uuid AND "deletedAt" IS NULL) AS users,
+          (SELECT COUNT(*)::int FROM "assets" WHERE "companyId" = ${company.id}::uuid AND "deletedAt" IS NULL) AS assets
+      `,
+    ),
     canSeeAssets
-      ? tx.$queryRaw<GroupRow[]>(
-          Prisma.sql`SELECT a.status::text AS key, COUNT(*)::int AS count FROM "assets" a WHERE ${baseWhere} GROUP BY a.status`,
-        )
-      : Promise.resolve([] as GroupRow[]),
-    canSeeAssets
-      ? tx.$queryRaw<GroupRow[]>(
-          Prisma.sql`SELECT a.condition::text AS key, COUNT(*)::int AS count FROM "assets" a WHERE ${baseWhere} GROUP BY a.condition`,
-        )
-      : Promise.resolve([] as GroupRow[]),
-    canSeeAssets
-      ? tx.$queryRaw<WarrantySummaryRow[]>(warrantyCountsSql(baseWhere, today, warn))
-      : Promise.resolve([emptyWarrantyRow]),
-    canSeeAssets
-      ? tx.$queryRaw<GroupRow[]>(
-          Prisma.sql`SELECT a."locationId"::text AS key, COUNT(*)::int AS count FROM "assets" a WHERE ${baseWhere} GROUP BY a."locationId"`,
-        )
-      : Promise.resolve([] as GroupRow[]),
-    canSeeAssets
-      ? tx.$queryRaw<GroupRow[]>(
+      ? tx.$queryRaw<SummaryDimRow[]>(
           Prisma.sql`
-            SELECT t."categoryId"::text AS key, COUNT(*)::int AS count
-            FROM "assets" a
-            JOIN "asset_types" t ON t.id = a."typeId"
-            WHERE ${baseWhere}
-            GROUP BY t."categoryId"
+            WITH scoped AS (
+              SELECT
+                a.status::text AS status,
+                a.condition::text AS condition,
+                a."locationId"::text AS "locationId",
+                t."categoryId"::text AS "categoryId",
+                a."hasWarranty" AS "hasWarranty",
+                a."warrantyEnd" AS "warrantyEnd"
+              FROM "assets" a
+              JOIN "asset_types" t ON t.id = a."typeId"
+              WHERE ${baseWhere}
+            )
+            SELECT 'status' AS dim, status AS key, COUNT(*)::int AS count FROM scoped GROUP BY status
+            UNION ALL
+            SELECT 'condition' AS dim, condition AS key, COUNT(*)::int AS count FROM scoped GROUP BY condition
+            UNION ALL
+            SELECT 'location' AS dim, "locationId" AS key, COUNT(*)::int AS count FROM scoped GROUP BY "locationId"
+            UNION ALL
+            SELECT 'category' AS dim, "categoryId" AS key, COUNT(*)::int AS count FROM scoped GROUP BY "categoryId"
+            UNION ALL
+            SELECT
+              'warranty' AS dim,
+              CASE
+                WHEN NOT "hasWarranty" THEN 'none'
+                WHEN "warrantyEnd" IS NULL THEN 'unknown'
+                WHEN "warrantyEnd" < ${today}::date THEN 'expired'
+                WHEN "warrantyEnd" <= ${warn}::date THEN 'expiring_soon'
+                ELSE 'active'
+              END AS key,
+              COUNT(*)::int AS count
+            FROM scoped
+            GROUP BY 2
           `,
         )
-      : Promise.resolve([] as GroupRow[]),
+      : Promise.resolve([] as SummaryDimRow[]),
   ]);
+
+  const entityCounts = entityCountRows[0] ?? { holders: 0, users: 0, assets: 0 };
+  const holdersCount = toCount(entityCounts.holders);
+  const usersCount = toCount(entityCounts.users);
+  const assetsCount = toCount(entityCounts.assets);
+  const locationsCount = locations.length;
 
   const byStatus: Record<string, number> = Object.fromEntries(ASSET_STATUSES.map((s) => [s, 0]));
   const byCondition: Record<string, number> = Object.fromEntries(ASSET_CONDITIONS.map((c) => [c, 0]));
@@ -232,22 +239,27 @@ export async function computeCompanySummary(
   const byCategory = new Map<string, number>();
 
   let visibleAssetCount = 0;
-  for (const row of statusRows) {
+  for (const row of dimRows) {
     const count = toCount(row.count);
-    byStatus[row.key] = (byStatus[row.key] ?? 0) + count;
-    visibleAssetCount += count;
+    switch (row.dim) {
+      case "status":
+        byStatus[row.key] = (byStatus[row.key] ?? 0) + count;
+        visibleAssetCount += count;
+        break;
+      case "condition":
+        byCondition[row.key] = (byCondition[row.key] ?? 0) + count;
+        break;
+      case "warranty":
+        if (row.key in byWarrantyState) byWarrantyState[row.key] = count;
+        break;
+      case "location":
+        byLocation.set(row.key, count);
+        break;
+      case "category":
+        byCategory.set(row.key, count);
+        break;
+    }
   }
-  for (const row of conditionRows) {
-    byCondition[row.key] = (byCondition[row.key] ?? 0) + toCount(row.count);
-  }
-  const warrantyRow = warrantyRows[0] ?? emptyWarrantyRow;
-  byWarrantyState.none = toCount(warrantyRow.none);
-  byWarrantyState.active = toCount(warrantyRow.active);
-  byWarrantyState.expiring_soon = toCount(warrantyRow.expiring_soon);
-  byWarrantyState.expired = toCount(warrantyRow.expired);
-  byWarrantyState.unknown = toCount(warrantyRow.unknown);
-  for (const row of locationRows) byLocation.set(row.key, toCount(row.count));
-  for (const row of categoryRows) byCategory.set(row.key, toCount(row.count));
 
   const visibleLocationIds = !actor.isPlatform && actor.locationIds ? new Set(actor.locationIds) : null;
   const locationRowsOut = locations

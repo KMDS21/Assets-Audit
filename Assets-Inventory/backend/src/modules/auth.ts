@@ -4,7 +4,7 @@ import { Router, type Request, type Response } from "express";
 import type { Company, Prisma } from "@prisma/client";
 import { changePasswordSchema, loginSchema, type RoleKey } from "@assetflow/shared";
 import { loadConfig, REFRESH_COOKIE, ACCESS_TOKEN_TYPE, type AppConfig } from "../config/env.ts";
-import { accessibleCompanyIds, homeForRole } from "../lib/access.ts";
+import { homeForRole, invalidateActorCache } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
 import { AppError, unauthorized } from "../lib/errors.ts";
 import { ah, body } from "../lib/http.ts";
@@ -356,6 +356,7 @@ export function authRouter(): Router {
         });
         return rec;
       });
+      invalidateActorCache(actor.userId);
       setRefreshCookie(res, raw.token, config);
       res.json(accessResponse(actor.userId, config, { must_change_password: false }));
     }),
@@ -371,21 +372,23 @@ export function meRouter(): Router {
     requireAuth,
     ah(async (req, res) => {
       const actor = req.actor!;
-      const companies = await withSystemDb(async (tx) => {
-        const ids = await accessibleCompanyIds(tx, actor);
-        if (!ids.length) return [];
-        const rows = await tx.company.findMany({
-          where: { id: { in: ids } },
-          orderBy: { name: "asc" },
-        });
-        return rows.map(serializeCompany);
-      });
-      let company = null;
-      if (actor.company) {
-        company = serializeCompany(actor.company);
-      } else if (!actor.isPlatform) {
-        company = null;
-      }
+      const company = actor.company ? serializeCompany(actor.company) : null;
+      const companies = !actor.isPlatform
+        ? company && !actor.company?.deletedAt
+          ? [company]
+          : []
+        : await withSystemDb(async (tx) => {
+            const rows = await tx.company.findMany({
+              where: {
+                deletedAt: null,
+                ...(actor.isSuperAdmin
+                  ? {}
+                  : { managerAssignments: { some: { userId: actor.userId } } }),
+              },
+              orderBy: { name: "asc" },
+            });
+            return rows.map(serializeCompany);
+          });
       res.json({
         user: {
           id: actor.userId,

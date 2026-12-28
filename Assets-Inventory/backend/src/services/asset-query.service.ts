@@ -119,16 +119,17 @@ export async function queryAssetRows(
   opts: { skip?: number; take?: number; sort?: string; dir?: "asc" | "desc" } = {},
 ): Promise<{ items: AssetListFull[]; total: number }> {
   const where = buildAssetWhere(actor, company.id, company, filters);
-  const [total, rows] = await Promise.all([
-    tx.asset.count({ where }),
-    tx.asset.findMany({
-      where,
-      include: assetListInclude,
-      orderBy: assetOrderBy(opts.sort || "assetNumber", opts.dir || "asc"),
-      ...(opts.skip !== undefined ? { skip: opts.skip } : {}),
-      ...(opts.take !== undefined ? { take: opts.take } : {}),
-    }),
-  ]);
+  const rows = await tx.asset.findMany({
+    where,
+    include: assetListInclude,
+    orderBy: assetOrderBy(opts.sort || "assetNumber", opts.dir || "asc"),
+    ...(opts.skip !== undefined ? { skip: opts.skip } : {}),
+    ...(opts.take !== undefined ? { take: opts.take } : {}),
+  });
+  const total =
+    (opts.skip ?? 0) === 0 && (opts.take === undefined || rows.length < opts.take)
+      ? rows.length
+      : await tx.asset.count({ where });
   return { items: rows, total };
 }
 

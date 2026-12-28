@@ -972,18 +972,21 @@ export default function Assets() {
   // Reference data is loaded once per company and only refreshed after mutations
   // that can change locations, categories, types or holders.
   const refs = useApi(
-    async () => {
+    async (signal) => {
       if (!companyId || !isPlatform) return { locations: [], categories: [], types: [], holders: [] };
-      const [locations, categories, types, holders] = await Promise.all([
-        api(`/companies/${companyId}/locations`).catch(() => ({ items: [] })),
-        api(`/companies/${companyId}/categories`).catch(() => ({ items: [] })),
-        api(`/companies/${companyId}/asset-types`).catch(() => ({ items: [] })),
-        can("holders_manage") ? api(`/companies/${companyId}/holders?includeInactive=0`).catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
+      const [locations, categories, holders] = await Promise.all([
+        api(`/companies/${companyId}/locations`, { signal }).catch(() => ({ items: [] })),
+        api(`/companies/${companyId}/categories`, { signal }).catch(() => ({ items: [] })),
+        can("holders_manage") ? api(`/companies/${companyId}/holders?includeInactive=0`, { signal }).catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
       ]);
+      const categoryItems = categories.items || [];
+      const typeItems = categoryItems.flatMap((c) =>
+        (c.types || []).map((t) => ({ ...t, category: { id: c.id, code: c.code, name: c.name } })),
+      );
       return {
         locations: locations.items || [],
-        categories: categories.items || [],
-        types: types.items || [],
+        categories: categoryItems,
+        types: typeItems,
         holders: holders.items || [],
       };
     },

@@ -31,7 +31,7 @@ import {
   type PermissionKey,
   type RoleKey,
 } from "@assetflow/shared";
-import { accessibleCompanyIds, authorizeCompany } from "../lib/access.ts";
+import { authorizeCompany, invalidateCompanyActorCache } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
 import {
   asCustomFieldRecord,
@@ -217,8 +217,12 @@ export function companiesRouter(): Router {
       const actor = req.actor!;
       const q = query(companyListQuery, req);
       const data = await withScopedDb(actor, async (tx) => {
-        const ids = await accessibleCompanyIds(tx, actor);
-        const where: Prisma.CompanyWhereInput = { id: { in: ids }, deletedAt: null };
+        const where: Prisma.CompanyWhereInput = {
+          deletedAt: null,
+          ...(actor.isSuperAdmin
+            ? {}
+            : { managerAssignments: { some: { userId: actor.userId } } }),
+        };
         if (q.status) where.status = q.status;
         if (q.q) {
           const search = multiTokenWhere<Prisma.CompanyWhereInput>(q.q, (token) => [
@@ -231,24 +235,26 @@ export function companiesRouter(): Router {
         const paginate = q.page !== undefined || q.pageSize !== undefined;
         const page = q.page ?? 1;
         const pageSize = q.pageSize ?? 20;
-        const [total, rows] = await Promise.all([
-          paginate ? tx.company.count({ where }) : Promise.resolve(null),
-          tx.company.findMany({
-            where,
-            orderBy: [{ name: "asc" }, { id: "asc" }],
-            ...(paginate ? { skip: (page - 1) * pageSize, take: pageSize } : {}),
-            include: {
-              _count: {
-                select: {
-                  users: { where: { deletedAt: null } },
-                  assets: { where: { deletedAt: null } },
-                  locations: { where: { deletedAt: null } },
-                  holders: true,
-                },
+        const skip = (page - 1) * pageSize;
+        const rows = await tx.company.findMany({
+          where,
+          orderBy: [{ name: "asc" }, { id: "asc" }],
+          ...(paginate ? { skip, take: pageSize } : {}),
+          include: {
+            _count: {
+              select: {
+                users: { where: { deletedAt: null } },
+                assets: { where: { deletedAt: null } },
+                locations: { where: { deletedAt: null } },
+                holders: true,
               },
             },
-          }),
-        ]);
+          },
+        });
+        const total =
+          !paginate || (skip === 0 && rows.length < pageSize)
+            ? rows.length
+            : await tx.company.count({ where });
         const items = rows.map((c) => ({
           ...serializeCompany(c),
           counts: {
@@ -260,10 +266,10 @@ export function companiesRouter(): Router {
         }));
         return {
           items,
-          total: total ?? items.length,
+          total,
           page,
           pageSize,
-          totalPages: Math.ceil((total ?? items.length) / pageSize),
+          totalPages: Math.ceil(total / pageSize),
         };
       });
       res.json(data);
@@ -388,11 +394,29 @@ export function companiesRouter(): Router {
       }
       const result = await withScopedDb(actor, async (tx) => {
         const company = await authorizeCompany(tx, actor, companyId);
-        const counts = await companyCounts(tx, company.id);
-        const features = await tx.companyFeature.findMany({ where: { companyId: company.id } });
+        const detail = await tx.company.findUniqueOrThrow({
+          where: { id: company.id },
+          include: {
+            _count: {
+              select: {
+                users: { where: { deletedAt: null } },
+                assets: { where: { deletedAt: null } },
+                locations: { where: { deletedAt: null } },
+                holders: true,
+              },
+            },
+            features: { select: { featureKey: true, enabled: true } },
+          },
+        });
+        const counts = {
+          users: detail._count.users,
+          assets: detail._count.assets,
+          locations: detail._count.locations,
+          holders: detail._count.holders,
+        };
         return {
-          ...companyPayload(company, counts),
-          features: features.map((f) => ({ key: f.featureKey, enabled: f.enabled })),
+          ...companyPayload(detail, counts),
+          features: detail.features.map((f) => ({ key: f.featureKey, enabled: f.enabled })),
         };
       });
       res.json(result);
@@ -603,6 +627,7 @@ export function companiesRouter(): Router {
         }
         throw err;
       }
+      invalidateCompanyActorCache(companyId);
       res.json(result);
     }),
   );
@@ -642,6 +667,7 @@ export function companiesRouter(): Router {
         });
         return serializeCompany(updated);
       });
+      invalidateCompanyActorCache(companyId);
       res.json(result);
     }),
   );
@@ -689,6 +715,7 @@ export function companiesRouter(): Router {
           details: { code: company.code, previousStatus: company.status },
         });
       });
+      invalidateCompanyActorCache(companyId);
       res.status(204).send();
     }),
   );
@@ -1160,6 +1187,7 @@ export function companiesRouter(): Router {
           maxLocations: updated.maxLocations,
         };
       });
+      invalidateCompanyActorCache(companyId);
       res.json(result);
     }),
   );
@@ -1245,6 +1273,7 @@ export function companiesRouter(): Router {
           enabled: f.isCore ? true : (map.get(f.key) ?? false),
         }));
       });
+      invalidateCompanyActorCache(companyId);
       res.json({ items: result });
     }),
   );
@@ -1319,9 +1348,10 @@ export function companiesRouter(): Router {
           where: { id: role.id },
           include: { rolePermissions: true },
         });
-        return serializeRole(fresh!);
+        return { role: serializeRole(fresh!), companyId: company.id };
       });
-      res.json(updated);
+      invalidateCompanyActorCache(updated.companyId);
+      res.json(updated.role);
     }),
   );
 

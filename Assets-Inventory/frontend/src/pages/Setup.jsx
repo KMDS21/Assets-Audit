@@ -40,7 +40,6 @@ function SimpleModal({ open, title, sub, onClose, onSubmit, submitLabel = "Save"
 function CatalogueTab({ companyId, onChange, view = "categories" }) {
   const { toast, confirm } = useApp();
   const categories = useApi((signal) => api(`/companies/${companyId}/categories`, { signal }), [companyId]);
-  const types = useApi((signal) => api(`/companies/${companyId}/asset-types`, { signal }), [companyId]);
   const [modal, setModal] = useState(null);
   const [form, setForm] = useState({ code: "", name: "", numberingPattern: "", categoryId: "", categoryText: "" });
   const [extraFields, setExtraFields] = useState([]);
@@ -146,7 +145,7 @@ function CatalogueTab({ companyId, onChange, view = "categories" }) {
         const body = { categoryId: form.categoryId, code: form.code, name: form.name, fields };
         if (modal.row) await api(`/companies/${companyId}/asset-types/${modal.row.id}`, { method: "PATCH", body });
         else await api(`/companies/${companyId}/asset-types`, { method: "POST", body });
-        types.reload();
+        categories.reload();
       }
       toast("Catalogue saved");
       setModal(null);
@@ -165,7 +164,6 @@ function CatalogueTab({ companyId, onChange, view = "categories" }) {
       await api(`/companies/${companyId}/categories/${c.id}`, { method: "DELETE" });
       toast("Category deleted");
       categories.reload();
-      types.reload();
     } catch (err) {
       toast(err?.message || "The category could not be deleted.", "error");
     }
@@ -176,14 +174,16 @@ function CatalogueTab({ companyId, onChange, view = "categories" }) {
     try {
       await api(`/companies/${companyId}/asset-types/${t.id}`, { method: "DELETE" });
       toast("Asset type deleted");
-      types.reload();
+      categories.reload();
     } catch (err) {
       toast(err?.message || "The asset type could not be deleted.", "error");
     }
   };
 
   const catItems = categories.data?.items || [];
-  const typeItems = types.data?.items || [];
+  const typeItems = catItems.flatMap((c) =>
+    (c.types || []).map((t) => ({ ...t, category: { id: c.id, code: c.code, name: c.name } })),
+  );
   return (
     <>
       {view === "categories" ? (
@@ -218,7 +218,7 @@ function CatalogueTab({ companyId, onChange, view = "categories" }) {
             <div><h3>Asset types</h3><p>Laptop, monitor, desk — the {`{TYPE}`} token.</p></div>
             <button type="button" className="btn primary sm" onClick={() => openType(null)} disabled={!catItems.length}><Icon name="plus" size={15} /> Add</button>
           </div>
-          {types.loading && !types.data ? <LoadingPanel /> : types.error && !types.data ? <ErrorPanel error={types.error} onRetry={types.reload} /> : (
+          {categories.loading && !categories.data ? <LoadingPanel /> : categories.error && !categories.data ? <ErrorPanel error={categories.error} onRetry={categories.reload} /> : (
             <div className="table-wrap">
               <table className="data compact">
                 <thead><tr><th>Code</th><th>Name</th><th>Category</th><th>Extra fields</th><th aria-label="Actions" /></tr></thead>

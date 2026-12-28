@@ -142,41 +142,91 @@ export async function buildActorFromUser(
   };
 }
 
-/** Load an active user and build the request access context. */
-export async function loadActor(userId: string): Promise<AccessContext> {
-  const data = await withSystemDb(async (tx) => {
-    const user = await tx.user.findUnique({
-      where: { id: userId },
-      include: { role: true, company: true },
-    });
-    if (!user) throw unauthorized("Account not found.", "UNAUTHORIZED");
-    if (!user.isActive || user.deletedAt) throw unauthorized("This account has been deactivated.", "ACCOUNT_DISABLED");
-    const perms = await tx.rolePermission.findMany({
-      where: { roleId: user.roleId },
-      select: { permissionKey: true },
-    });
-    // Company accounts need location scope and features; load them in this same
-    // system transaction to avoid extra round trips on every authenticated request.
-    if (user.userType === "COMPANY" && user.company) {
-      const [locs, features] = await Promise.all([
-        tx.userLocation.findMany({ where: { userId: user.id }, select: { locationId: true } }),
-        tx.companyFeature.findMany({
-          where: { companyId: user.company.id },
-          select: { featureKey: true, enabled: true },
-        }),
-      ]);
-      return {
-        user,
-        perms: perms.map((p) => p.permissionKey),
-        preloaded: {
-          locationIds: locs.map((l) => l.locationId),
-          companyFeatures: features,
-        } satisfies PreloadedActorExtras,
-      };
+const ACTOR_CACHE_TTL_MS = 15_000;
+const ACTOR_CACHE_MAX_ENTRIES = 500;
+
+type CachedActor = {
+  actor: AccessContext;
+  expiresAt: number;
+};
+
+const actorCache = new Map<string, CachedActor>();
+const actorInFlight = new Map<string, Promise<AccessContext>>();
+
+export function invalidateActorCache(userId?: string): void {
+  if (!userId) {
+    actorCache.clear();
+    return;
+  }
+  actorCache.delete(userId);
+}
+
+export function invalidateCompanyActorCache(companyId: string): void {
+  for (const [uid, entry] of actorCache.entries()) {
+    if (entry.actor.companyId === companyId) {
+      actorCache.delete(uid);
     }
-    return { user, perms: perms.map((p) => p.permissionKey), preloaded: undefined };
-  });
-  return buildActorFromUser(data.user, data.perms, data.preloaded);
+  }
+}
+
+async function fetchActorFromDb(userId: string): Promise<AccessContext> {
+  const user = await withSystemDb((tx) =>
+    tx.user.findUnique({
+      where: { id: userId },
+      include: {
+        role: {
+          include: {
+            rolePermissions: { select: { permissionKey: true } },
+          },
+        },
+        company: {
+          include: {
+            features: { select: { featureKey: true, enabled: true } },
+          },
+        },
+        userLocations: { select: { locationId: true } },
+      },
+    }),
+  );
+  if (!user) throw unauthorized("Account not found.", "UNAUTHORIZED");
+  if (!user.isActive || user.deletedAt) throw unauthorized("This account has been deactivated.", "ACCOUNT_DISABLED");
+  const perms = user.role?.rolePermissions.map((p) => p.permissionKey) ?? [];
+  const preloaded: PreloadedActorExtras | undefined =
+    user.userType === "COMPANY" && user.company
+      ? {
+          locationIds: user.userLocations.map((l) => l.locationId),
+          companyFeatures: user.company.features,
+        }
+      : undefined;
+  return buildActorFromUser(user, perms, preloaded);
+}
+
+/** Load an active user and build the request access context (with short-TTL cache & in-flight deduplication). */
+export async function loadActor(userId: string): Promise<AccessContext> {
+  const now = Date.now();
+  const cached = actorCache.get(userId);
+  if (cached && cached.expiresAt > now) {
+    return cached.actor;
+  }
+  if (cached) actorCache.delete(userId);
+
+  const pending = actorInFlight.get(userId);
+  if (pending) return pending;
+
+  const promise = fetchActorFromDb(userId)
+    .then((actor) => {
+      if (actorCache.size >= ACTOR_CACHE_MAX_ENTRIES) {
+        const oldestKey = actorCache.keys().next().value;
+        if (oldestKey) actorCache.delete(oldestKey);
+      }
+      actorCache.set(userId, { actor, expiresAt: Date.now() + ACTOR_CACHE_TTL_MS });
+      return actor;
+    })
+    .finally(() => {
+      actorInFlight.delete(userId);
+    });
+  actorInFlight.set(userId, promise);
+  return promise;
 }
 
 export function hasPermission(actor: AccessContext, permission: string): boolean {
@@ -205,8 +255,10 @@ export async function authorizeCompany(tx: Db, actor: AccessContext, companyId: 
   if (!actor.isSuperAdmin) {
     const assignment = await tx.managerAssignment.findUnique({
       where: { userId_companyId: { userId: actor.userId, companyId } },
+      include: { company: true },
     });
-    if (!assignment) throw notFound("Company not found.");
+    if (!assignment || assignment.company.deletedAt) throw notFound("Company not found.");
+    return assignment.company;
   }
   const company = await tx.company.findUnique({ where: { id: companyId } });
   if (!company || company.deletedAt) throw notFound("Company not found.");

@@ -93,16 +93,15 @@ export function movementsRouter(): Router {
           });
         }
         const where: Prisma.AssetMovementWhereInput = { AND: and };
-        const [total, rows] = await Promise.all([
-          tx.assetMovement.count({ where }),
-          tx.assetMovement.findMany({
-            where,
-            include: movementInclude,
-            orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
-            skip,
-            take,
-          }),
-        ]);
+        const rows = await tx.assetMovement.findMany({
+          where,
+          include: movementInclude,
+          orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+          skip,
+          take,
+        });
+        const total =
+          skip === 0 && rows.length < take ? rows.length : await tx.assetMovement.count({ where });
         return {
           items: rows.map(serializeMovement),
           total,
@@ -141,11 +140,7 @@ export function movementsRouter(): Router {
     "/movements/:id/pass",
     requirePermission("movements_view_all"),
     ah(async (req, res) => {
-      const actor = req.actor!;
       const movement = await loadMovement(req);
-      const asset = await withScopedDb(actor, async (tx) => {
-        return tx.asset.findUniqueOrThrow({ where: { id: movement.assetId } });
-      });
       const appUrl = (process.env.APP_URL || "http://localhost:5173").replace(/\/+$/, "");
       const pdf = await generateMovementPassPdf({
         movementId: movement.id,
@@ -160,7 +155,7 @@ export function movementsRouter(): Router {
         reason: movement.reason,
         occurredAt: movement.occurredAt.toISOString(),
         performedBy: movement.performedBy?.name ?? null,
-        qrUrl: `${appUrl}/q/${asset.publicId}`,
+        qrUrl: `${appUrl}/q/${movement.asset.publicId}`,
       });
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader("Content-Disposition", `inline; filename="movement-${movement.id.slice(0, 8)}.pdf"`);

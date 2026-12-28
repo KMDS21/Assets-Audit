@@ -9,7 +9,7 @@ import {
   userUpdateSchema,
   type RoleKey,
 } from "@assetflow/shared";
-import { authorizeCompany, type AccessContext } from "../lib/access.ts";
+import { authorizeCompany, invalidateActorCache, type AccessContext } from "../lib/access.ts";
 import { writeAudit } from "../lib/audit.ts";
 import { badRequest, conflict, forbidden, notFound } from "../lib/errors.ts";
 import { ah, body, uuidParam } from "../lib/http.ts";
@@ -355,6 +355,7 @@ export function usersRouter(): Router {
     ah(async (req, res) => {
       const companyId = uuidParam(req.params.companyId, "Company");
       const updated = await updateUser(req, companyId);
+      invalidateActorCache(updated.id);
       res.json(updated);
     }),
   );
@@ -363,6 +364,7 @@ export function usersRouter(): Router {
     "/users/:id",
     ah(async (req, res) => {
       const updated = await updateUser(req);
+      invalidateActorCache(updated.id);
       res.json(updated);
     }),
   );
@@ -407,6 +409,7 @@ export function usersRouter(): Router {
         details: { roleKey: user.role.key },
       });
     });
+    invalidateActorCache(userId);
   }
 
   router.delete(
@@ -458,6 +461,7 @@ export function usersRouter(): Router {
         });
         return payload(fresh);
       });
+      invalidateActorCache(userId);
       res.json({ ...result, temp_password: tempPassword });
     }),
   );
@@ -493,6 +497,7 @@ export function usersRouter(): Router {
         });
         return payload(fresh);
       });
+      invalidateActorCache(userId);
       res.json(result);
     }),
   );
