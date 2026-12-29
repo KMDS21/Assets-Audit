@@ -79,16 +79,13 @@ function auditActor(actor: { userId: string; name: string; roleKey: string }) {
 export function holdersRouter(): Router {
   const router = Router();
   router.use(requireAuth);
-  // Keep the provider-only guard on holder paths; this router is mounted at /api/v1.
-  router.use(
-    ["/companies/:companyId/holders", "/holders"],
-    requireFeature("holders"),
-    requirePlatform,
-    requirePermission("holders_manage"),
-  );
+  // Keep feature guard on holder paths; GET list is readable by anyone with assets_view
+  // (for the Assets page holder filter), while mutations/exports remain provider-only.
+  router.use(["/companies/:companyId/holders", "/holders"], requireFeature("holders"));
 
   router.get(
     "/companies/:companyId/holders",
+    requirePermission("holders_manage", "assets_view"),
     ah(async (req, res) => {
       const actor = req.actor!;
       const companyId = uuidParam(req.params.companyId, "Company");
@@ -119,6 +116,8 @@ export function holdersRouter(): Router {
 
   router.get(
     "/companies/:companyId/holders/export.pdf",
+    requirePlatform,
+    requirePermission("holders_manage"),
     ah(async (req, res) => {
       const actor = req.actor!;
       const companyId = uuidParam(req.params.companyId, "Company");
@@ -161,6 +160,8 @@ export function holdersRouter(): Router {
 
   router.post(
     "/companies/:companyId/holders",
+    requirePlatform,
+    requirePermission("holders_manage"),
     ah(async (req, res) => {
       const actor = req.actor!;
       const companyId = uuidParam(req.params.companyId, "Company");
@@ -248,6 +249,8 @@ export function holdersRouter(): Router {
 
   router.patch(
     "/holders/:id",
+    requirePlatform,
+    requirePermission("holders_manage"),
     ah(async (req, res) => {
       res.json(await updateHolder(req));
     }),
@@ -255,6 +258,8 @@ export function holdersRouter(): Router {
 
   router.patch(
     "/companies/:companyId/holders/:id",
+    requirePlatform,
+    requirePermission("holders_manage"),
     ah(async (req, res) => {
       res.json(await updateHolder(req, uuidParam(req.params.companyId, "Company")));
     }),
