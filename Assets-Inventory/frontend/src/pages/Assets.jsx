@@ -1087,7 +1087,7 @@ export default function Assets() {
             <option value="assigned">Assigned</option>
             <option value="unassigned">Unassigned</option>
           </select>
-          {refData.holders.length ? (
+          {hasFeature("holders") && can("holders_manage", "assets_view") ? (
             <select
               className="select"
               value={holderId}
@@ -1102,7 +1102,7 @@ export default function Assets() {
               <option value="">All holders</option>
               {refData.holders.map((h) => (
                 <option key={h.id} value={h.id}>
-                  {h.name}{h.employeeNo ? ` (${h.employeeNo})` : ""}{h.isActive ? "" : " · Inactive"}
+                  {h.name}{h.isActive ? "" : " · Inactive"}
                 </option>
               ))}
             </select>

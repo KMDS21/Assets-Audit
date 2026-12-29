@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
-import { Icon, Modal, PageHead, Pill, humanize } from "../ui.jsx";
+import { Icon, Modal, PageHead, Pill, fmtDate, fmtDateTime, humanize } from "../ui.jsx";
 import { CompanyStatusPill, ErrorPanel, LoadingPanel, Pager, RefreshIndicator, SearchClear, useApi, useDebouncedValue } from "../backend-ui.jsx";
 
 const emptyForm = {
@@ -548,12 +548,183 @@ function StatusModal({ company, onClose, onSaved }) {
   );
 }
 
+const LICENSE_STATUS_BADGE = {
+  active: { tone: "green", label: "Active" },
+  expiring_soon: { tone: "amber", label: "Expiring soon" },
+  expired: { tone: "red", label: "Expired" },
+  unknown: { tone: "sky", label: "No expiry" },
+  none: { tone: "gray", label: "No expiry" },
+};
+
+function CompanyDetailModal({ company, canManage, onClose, onOpenWorkspace, onEdit }) {
+  const details = useApi(
+    async (signal) => {
+      if (!company?.id) return null;
+      const [profile, locRes, licRes] = await Promise.all([
+        api(`/companies/${company.id}`, { signal }),
+        api(`/companies/${company.id}/locations`, { signal }).catch(() => ({ items: [] })),
+        api(`/companies/${company.id}/licenses`, { signal }).catch(() => ({ items: [] })),
+      ]);
+      return {
+        profile,
+        locations: locRes.items || [],
+        licenses: licRes.items || [],
+      };
+    },
+    [company?.id],
+  );
+
+  if (!company) return null;
+  const d = details.data;
+  const p = d?.profile || company;
+  const counts = p.counts || company.counts || {};
+  const locations = d?.locations || [];
+  const licenses = d?.licenses || [];
+  const enabledFeatures = (d?.profile?.features || []).filter((f) => f.enabled);
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={p.name}
+      sub={`${p.code} · Company details`}
+      wide
+      foot={
+        <>
+          <button type="button" className="btn subtle" onClick={onClose}>Close</button>
+          <span className="top-spacer" />
+          {canManage ? (
+            <button
+              type="button"
+              className="btn subtle"
+              onClick={() => {
+                onClose();
+                onEdit?.(p);
+              }}
+            >
+              <Icon name="edit" size={15} /> Edit
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => {
+              onClose();
+              onOpenWorkspace?.(p.id);
+            }}
+          >
+            Open workspace
+          </button>
+        </>
+      }
+    >
+      {details.loading && !d ? (
+        <LoadingPanel label="Loading company details…" />
+      ) : details.error && !d ? (
+        <ErrorPanel error={details.error} onRetry={details.reload} />
+      ) : (
+        <div className="form-stack">
+          <div className="detail-grid three">
+            <div className="detail-item"><small>Company code</small><b className="mono">{p.code}</b></div>
+            <div className="detail-item"><small>Status</small><div><CompanyStatusPill value={p.status} /></div></div>
+            <div className="detail-item"><small>Asset tag format</small><b className="mono">{p.assetNumberPattern || "—"}</b></div>
+            <div className="detail-item"><small>Accounts</small><b>{counts.users ?? 0} / {p.maxUsers}</b></div>
+            <div className="detail-item"><small>Assets</small><b>{counts.assets ?? 0} / {p.maxAssets}</b></div>
+            <div className="detail-item"><small>Locations</small><b>{counts.locations ?? locations.length} / {p.maxLocations}</b></div>
+            <div className="detail-item"><small>Holders</small><b>{counts.holders ?? 0}</b></div>
+            <div className="detail-item"><small>Warranty warning</small><b>{p.warrantyWarnDays ?? 90} days</b></div>
+            <div className="detail-item"><small>QR found-asset page</small><b>{p.foundPageEnabled ? "Enabled" : "Disabled"}</b></div>
+            <div className="detail-item"><small>Created</small><b>{fmtDateTime(p.createdAt)}</b></div>
+            <div className="detail-item"><small>Last updated</small><b>{fmtDateTime(p.updatedAt)}</b></div>
+          </div>
+
+          <section className="panel">
+            <div className="panel-head">
+              <div><h3>Locations</h3><p>{locations.length} location{locations.length === 1 ? "" : "s"}</p></div>
+            </div>
+            {locations.length ? (
+              <div className="table-wrap">
+                <table className="data compact">
+                  <thead><tr><th>Code</th><th>Name</th><th>Address</th><th>Status</th></tr></thead>
+                  <tbody>
+                    {locations.map((loc) => (
+                      <tr key={loc.id}>
+                        <td className="mono"><b>{loc.code}</b></td>
+                        <td>{loc.name}</td>
+                        <td className="muted small">{loc.address || "—"}</td>
+                        <td><Pill tone={loc.isActive ? "green" : "gray"}>{loc.isActive ? "Active" : "Inactive"}</Pill></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="empty small">No locations added yet.</div>
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <div><h3>Licenses</h3><p>{licenses.length} license{licenses.length === 1 ? "" : "s"}</p></div>
+            </div>
+            {licenses.length ? (
+              <div className="table-wrap">
+                <table className="data compact">
+                  <thead><tr><th>License</th><th>Vendor</th><th>Seats</th><th>Start</th><th>End</th><th>Status</th></tr></thead>
+                  <tbody>
+                    {licenses.map((lic) => {
+                      const badge = LICENSE_STATUS_BADGE[lic.status] || LICENSE_STATUS_BADGE.unknown;
+                      let text = badge.label;
+                      if (lic.status === "expiring_soon" && lic.daysLeft !== null) {
+                        text = lic.daysLeft === 0 ? "Expires today" : `Expires in ${lic.daysLeft}d`;
+                      } else if (lic.status === "expired" && lic.daysLeft !== null) {
+                        text = `Expired ${Math.abs(lic.daysLeft)}d ago`;
+                      }
+                      return (
+                        <tr key={lic.id}>
+                          <td>
+                            <b>{lic.name}</b>
+                            {lic.notes ? <div className="muted tiny">{lic.notes}</div> : null}
+                          </td>
+                          <td>{lic.vendor || "—"}</td>
+                          <td>{lic.seats ?? "—"}</td>
+                          <td>{fmtDate(lic.startDate)}</td>
+                          <td>{fmtDate(lic.endDate)}</td>
+                          <td><Pill tone={badge.tone}>{text}</Pill></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="empty small">No licenses tracked for this company.</div>
+            )}
+          </section>
+
+          {enabledFeatures.length ? (
+            <div className="field">
+              <label>Enabled modules</label>
+              <div className="chip-row">
+                {enabledFeatures.map((f) => (
+                  <span key={f.key} className="pill gray">{humanize(f.key)}</span>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 export default function Companies() {
   const { can, selectCompany, isPlatform, companies: sessionCompanies, session, confirm, toast, reloadSession, clearCompany, activeCompany } = useApp();
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [detailCompany, setDetailCompany] = useState(null);
   const [statusCompany, setStatusCompany] = useState(null);
   const [managers, setManagers] = useState([]);
 
@@ -657,6 +828,7 @@ export default function Companies() {
                     <td>
                       <div className="toolbar-inline table-actions">
                         <button type="button" className="btn sm primary" onClick={() => selectCompany(c.id)}>Open</button>
+                        <button type="button" className="btn sm subtle" onClick={() => setDetailCompany(c)}>Details</button>
                         {can("companies_manage") ? <button type="button" className="btn sm subtle" onClick={() => { setEditing(c); setFormOpen(true); }}>Edit</button> : null}
                         {can("companies_manage") ? <button type="button" className="btn sm ghost" onClick={() => setStatusCompany(c)}>Status</button> : null}
                         {isSuperAdmin ? <button type="button" className="btn sm danger ghost" onClick={() => removeCompany(c)}>Delete</button> : null}
@@ -685,6 +857,18 @@ export default function Companies() {
           }
         }}
       />
+      {detailCompany ? (
+        <CompanyDetailModal
+          company={detailCompany}
+          canManage={can("companies_manage")}
+          onClose={() => setDetailCompany(null)}
+          onOpenWorkspace={(id) => selectCompany(id)}
+          onEdit={(c) => {
+            setEditing(c);
+            setFormOpen(true);
+          }}
+        />
+      ) : null}
       {statusCompany ? <StatusModal company={statusCompany} onClose={() => setStatusCompany(null)} onSaved={list.reload} /> : null}
     </>
   );
