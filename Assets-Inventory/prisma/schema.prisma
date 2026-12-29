@@ -52,6 +52,19 @@ enum AssetTypeFieldType {
   BOOLEAN
 }
 
+enum ScannerDeviceStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum ScanEventResult {
+  FOUND
+  NOT_FOUND
+  RETIRED
+  INVALID_FORMAT
+  RATE_LIMITED
+}
+
 model Company {
   id                 String        @id @default(uuid()) @db.Uuid
   /// Case-insensitive uniqueness for live companies is enforced by the partial
@@ -81,6 +94,10 @@ model Company {
   assets             Asset[]
   movements          AssetMovement[]     @relation("MovementCompany")
   conditionLogs      AssetConditionLog[]
+  scannerDevices     ScannerDevice[]
+  pairingCodes       PairingCode[]
+  scanEvents         ScanEvent[]
+  retiredQrIds       RetiredQrId[]
 
   @@index([deletedAt])
   @@index([deletedAt, name])
@@ -117,6 +134,11 @@ model User {
   assignmentsTaken   AssetAssignment[]    @relation("AssignmentReleasedBy")
   movementsPerformed AssetMovement[]      @relation("MovementPerformedBy")
   conditionChanges   AssetConditionLog[]  @relation("ConditionChangedBy")
+  scannerDevices     ScannerDevice[]      @relation("ScannerDeviceUser")
+  revokedDevices     ScannerDevice[]      @relation("ScannerDeviceRevokedBy")
+  pairingCodes       PairingCode[]
+  scanEvents         ScanEvent[]
+  retiredQrIds       RetiredQrId[]        @relation("RetiredQrBy")
 
   @@index([companyId])
   @@index([roleId])
@@ -340,6 +362,8 @@ model Asset {
   id                 String            @id @default(uuid()) @db.Uuid
   companyId          String            @db.Uuid
   publicId           String            @unique
+  qrVersion          Int               @default(1)
+  qrIssuedAt         DateTime          @default(now())
   assetNumber        String
   assetNumberKey     String
   typeId             String            @db.Uuid
@@ -374,6 +398,8 @@ model Asset {
   assignments        AssetAssignment[]
   movements          AssetMovement[]
   conditionLogs      AssetConditionLog[]
+  scanEvents         ScanEvent[]
+  retiredQrIds       RetiredQrId[]
 
   @@unique([companyId, assetNumberKey])
   @@index([companyId])
@@ -489,4 +515,84 @@ model AuditLog {
   @@index([companyId, action, createdAt(sort: Desc)])
   @@index([companyId, actorRole, createdAt(sort: Desc)])
   @@map("audit_logs")
+}
+
+model ScannerDevice {
+  id              String              @id @default(uuid()) @db.Uuid
+  userId          String              @db.Uuid
+  companyId       String?             @db.Uuid
+  name            String
+  publicKey       String
+  status          ScannerDeviceStatus @default(ACTIVE)
+  pairedAt        DateTime            @default(now())
+  lastSeenAt      DateTime?
+  revokedAt       DateTime?
+  revokedByUserId String?             @db.Uuid
+  revokeReason    String?
+  lockedUntil     DateTime?
+
+  user       User        @relation("ScannerDeviceUser", fields: [userId], references: [id], onDelete: Cascade)
+  company    Company?    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  revokedBy  User?       @relation("ScannerDeviceRevokedBy", fields: [revokedByUserId], references: [id], onDelete: SetNull)
+  scanEvents ScanEvent[]
+
+  @@index([userId, status])
+  @@index([companyId, status])
+  @@map("scanner_devices")
+}
+
+model PairingCode {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  companyId String?   @db.Uuid
+  codeHash  String    @unique
+  attempts  Int       @default(0)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company Company? @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([expiresAt])
+  @@map("pairing_codes")
+}
+
+model ScanEvent {
+  id         BigInt          @id @default(autoincrement())
+  companyId  String?         @db.Uuid
+  userId     String          @db.Uuid
+  deviceId   String          @db.Uuid
+  assetId    String?         @db.Uuid
+  codeDigest String?
+  result     ScanEventResult
+  occurredAt DateTime        @default(now())
+
+  company Company?      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device  ScannerDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  asset   Asset?        @relation(fields: [assetId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, occurredAt(sort: Desc)])
+  @@index([assetId, occurredAt(sort: Desc)])
+  @@index([deviceId, result, occurredAt(sort: Desc)])
+  @@map("scan_events")
+}
+
+model RetiredQrId {
+  id              String   @id @default(uuid()) @db.Uuid
+  companyId       String   @db.Uuid
+  assetId         String   @db.Uuid
+  publicId        String   @unique
+  retiredAt       DateTime @default(now())
+  retiredByUserId String?  @db.Uuid
+
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  asset     Asset   @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  retiredBy User?   @relation("RetiredQrBy", fields: [retiredByUserId], references: [id], onDelete: SetNull)
+
+  @@index([assetId])
+  @@index([companyId])
+  @@map("retired_qr_ids")
 }

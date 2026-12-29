@@ -23,6 +23,8 @@ const ProviderTeam = lazy(() => import("./pages/ProviderTeam.jsx"));
 const Locations = lazy(() => import("./pages/Locations.jsx"));
 const PlatformReports = lazy(() => import("./pages/PlatformReports.jsx"));
 const PlatformActivity = lazy(() => import("./pages/PlatformActivity.jsx"));
+const ScannerDevices = lazy(() => import("./pages/ScannerDevices.jsx"));
+const ScannerApp = lazy(() => import("./pages/ScannerApp.jsx"));
 
 const PAGE_MODULES = {
   companies: Companies,
@@ -38,6 +40,7 @@ const PAGE_MODULES = {
   locations: Locations,
   "platform-reports": PlatformReports,
   "platform-activity": PlatformActivity,
+  "scanner-devices": ScannerDevices,
 };
 
 /* ---------------- error boundary ---------------- */
@@ -530,6 +533,15 @@ function AppRoot() {
 }
 
 export default function App() {
+  if (/^\/scan\/?$/.test(window.location.pathname)) {
+    return (
+      <ErrorBoundary full>
+        <Suspense fallback={<LoadingPanel label="Loading scanner…" />}>
+          <ScannerApp />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
   const match = window.location.pathname.match(/^\/q\/([A-Za-z0-9_-]{6,64})\/?$/);
   if (match) {
     return (

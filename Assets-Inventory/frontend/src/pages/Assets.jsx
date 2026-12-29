@@ -706,6 +706,23 @@ function AssetDetailModal({ id, refs, onRefsChanged, onClose, onChanged }) {
     }
   };
 
+  const reissueQr = async () => {
+    const ok = await confirm({
+      title: `Re-issue QR label for ${asset?.assetNumber}?`,
+      message: "A new random QR ID will be generated and the old sticker will be retired so scanning it shows 'Label replaced'.",
+      confirmText: "Re-issue QR",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/assets/${id}/qr/reissue`, { method: "POST" });
+      toast("QR label re-issued — download and print the new label");
+      reloadAll();
+    } catch (err) {
+      toast(err?.message || "QR label could not be re-issued.", "error");
+    }
+  };
+
   const removeAsset = async () => {
     const ok = await confirm({
       title: `Delete ${asset?.assetNumber}?`,
@@ -819,6 +836,9 @@ function AssetDetailModal({ id, refs, onRefsChanged, onClose, onChanged }) {
                       <>
                         <button type="button" className="btn subtle" onClick={() => setModal("condition")}><Icon name="check" size={15} /> Change condition</button>
                         <button type="button" className="btn subtle" onClick={() => setModal("warranty")}><Icon name="reports" size={15} /> Edit warranty</button>
+                        {labelsEnabled && can("qr_reissue", "assets_manage") ? (
+                          <button type="button" className="btn subtle" onClick={reissueQr}><Icon name="refresh" size={15} /> Re-issue QR</button>
+                        ) : null}
                         {asset.status === "LOST" ? <button type="button" className="btn subtle" onClick={() => changeStatus("IN_STORE")}>Mark found</button> : null}
                         {(asset.status === "IN_USE" || asset.status === "IN_STORE") ? (
                           <>

@@ -18,6 +18,7 @@ import { locationsRouter } from "./modules/locations.ts";
 import { usersRouter } from "./modules/users.ts";
 import { holdersRouter } from "./modules/holders.ts";
 import { labelsRouter, qrPublicRouter } from "./modules/labels.ts";
+import { scannerRouter } from "./modules/scanner.ts";
 import { importExportRouter } from "./modules/import-export.ts";
 import { assetsRouter } from "./modules/assets.ts";
 import { movementsRouter } from "./modules/movements.ts";
@@ -40,10 +41,20 @@ export function createApp(): Express {
       autoLogging: {
         ignore: (req) => req.url === "/api/v1/health" || req.url === "/health",
       },
+      serializers: {
+        req: (req) => ({
+          id: req.id,
+          method: req.method,
+          url: req.url,
+        }),
+        res: (res) => ({
+          statusCode: res.statusCode,
+        }),
+      },
       customLogLevel: (_req, res, err) => {
         if (err || res.statusCode >= 500) return "error";
         if (res.statusCode >= 400) return "warn";
-        return "info";
+        return config.nodeEnv === "production" ? "info" : "debug";
       },
     }),
   );
@@ -107,8 +118,9 @@ export function createApp(): Express {
   const api = express.Router();
   api.use("/auth", authRouter());
   api.use(meRouter());
-  // Public QR endpoints first: later routers apply requireAuth to their mounted paths.
+  // Public QR & dedicated scanner endpoints first: later routers apply requireAuth to their mounted paths.
   api.use(qrPublicRouter());
+  api.use(scannerRouter());
   api.use("/provider", providerRouter());
   api.use(locationsRouter());
   api.use(companiesRouter());
