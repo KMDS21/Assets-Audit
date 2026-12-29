@@ -47,6 +47,7 @@ import { badRequest, conflict, forbidden, notFound } from "../lib/errors.ts";
 import { ah, body, parseDateOnly, query, uuidParam } from "../lib/http.ts";
 import { countCompanyLocations } from "../lib/locations.ts";
 import { previewNumbering, validatePatternOrThrow } from "../lib/numbering-service.ts";
+import { generateCompanyDetailsPdf } from "../lib/pdf.ts";
 import { withScopedDb, isUniqueViolation, type Db } from "../lib/prisma.ts";
 import {
   serializeAssetType,
@@ -55,6 +56,7 @@ import {
   serializeCompanyLicense,
   serializeRole,
 } from "../lib/serializers.ts";
+import { attachmentHeaders } from "../lib/tabular.ts";
 import { requireAuth, requirePermission, requirePlatform, requireSuperAdmin } from "../middleware/auth.ts";
 import { multiTokenWhere } from "../services/search.service.ts";
 import { z } from "zod";
@@ -446,6 +448,74 @@ export function companiesRouter(): Router {
         };
       });
       res.json(result);
+    }),
+  );
+
+  router.get(
+    "/companies/:companyId/details.pdf",
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      if (actor.isPlatform && !actor.isSuperAdmin && !actor.permissions.has("companies_manage")) {
+        throw forbidden("You do not have permission to do this.", "FORBIDDEN");
+      }
+      const data = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const [detail, locations, licenses] = await Promise.all([
+          tx.company.findUniqueOrThrow({
+            where: { id: company.id },
+            include: {
+              _count: {
+                select: {
+                  users: { where: { deletedAt: null } },
+                  assets: { where: { deletedAt: null } },
+                  locations: { where: { deletedAt: null } },
+                  holders: true,
+                },
+              },
+            },
+          }),
+          tx.location.findMany({
+            where: { companyId: company.id, deletedAt: null },
+            orderBy: { code: "asc" },
+          }),
+          tx.companyLicense.findMany({
+            where: { companyId: company.id, deletedAt: null },
+            orderBy: [{ endDate: "asc" }, { name: "asc" }],
+          }),
+        ]);
+        return {
+          company: {
+            code: detail.code,
+            name: detail.name,
+            status: detail.status,
+            warrantyWarnDays: detail.warrantyWarnDays,
+            foundPageEnabled: detail.foundPageEnabled,
+            maxUsers: detail.maxUsers,
+            maxAssets: detail.maxAssets,
+            maxLocations: detail.maxLocations,
+            createdAt: detail.createdAt.toISOString(),
+            counts: {
+              users: detail._count.users,
+              assets: detail._count.assets,
+              locations: detail._count.locations,
+              holders: detail._count.holders,
+            },
+          },
+          locations: locations.map((l) => ({
+            code: l.code,
+            name: l.name,
+            address: l.address,
+            isActive: l.isActive,
+          })),
+          licenses: licenses.map((l) => serializeCompanyLicense(l, detail.warrantyWarnDays)),
+        };
+      });
+      const generatedAt = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
+      const pdf = await generateCompanyDetailsPdf({ ...data, generatedAt });
+      const safeCode = data.company.code.toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+      res.set(attachmentHeaders(`company-${safeCode}-details.pdf`, "application/pdf"));
+      res.send(pdf);
     }),
   );
 

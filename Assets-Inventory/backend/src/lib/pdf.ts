@@ -1000,3 +1000,198 @@ export async function generateAssetsPdf(args: {
   }
   return toBuffer(doc);
 }
+
+export type CompanyDetailsPdfInput = {
+  company: {
+    code: string;
+    name: string;
+    status: string;
+    warrantyWarnDays: number;
+    foundPageEnabled: boolean;
+    maxUsers: number;
+    maxAssets: number;
+    maxLocations: number;
+    createdAt: string;
+    counts: { users: number; assets: number; locations: number; holders: number };
+  };
+  locations: Array<{ code: string; name: string; address: string | null; isActive: boolean }>;
+  licenses: Array<{
+    name: string;
+    vendor: string | null;
+    seats: number | null;
+    startDate: string | null;
+    endDate: string | null;
+    status: string;
+    daysLeft: number | null;
+    notes: string | null;
+  }>;
+  generatedAt: string;
+};
+
+/** Portrait company details PDF: profile & limits, locations, and licenses. */
+export async function generateCompanyDetailsPdf(args: CompanyDetailsPdfInput): Promise<Buffer> {
+  const { company, locations, licenses } = args;
+  const doc = new PDFDocument({ size: "A4", layout: "portrait", margin: 36, bufferPages: true });
+  const left = 36;
+  const tableWidth = doc.page.width - left * 2;
+  const rowHeight = 17;
+  const bottomLimit = doc.page.height - 48;
+  let y = 36;
+
+  doc.font("Helvetica-Bold").fontSize(16).fillColor("#0b1f3a").text(company.name, left, y);
+  y += 22;
+  doc
+    .font("Helvetica")
+    .fontSize(8.5)
+    .fillColor("#4b5f78")
+    .text(
+      `Company code: ${company.code}  |  Status: ${humanizeReportKey(company.status)}  |  Generated ${args.generatedAt}`,
+      left,
+      y,
+      { width: tableWidth, lineBreak: false, ellipsis: true },
+    );
+  y += 24;
+
+  const drawSection = (
+    title: string,
+    columns: Array<{ key: string; header: string; width: number }>,
+    rows: Array<Record<string, unknown>>,
+    emptyText: string,
+  ) => {
+    if (y + 52 > bottomLimit) {
+      doc.addPage();
+      y = 36;
+    }
+    doc.font("Helvetica-Bold").fontSize(11).fillColor("#0b1f3a").text(title, left, y);
+    y += 16;
+
+    const drawHeader = () => {
+      doc.save();
+      doc.rect(left, y, tableWidth, rowHeight).fill("#0b1f3a");
+      let x = left;
+      doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#ffffff");
+      for (const col of columns) {
+        doc.text(col.header, x + 4, y + 5, { width: col.width - 8, lineBreak: false, ellipsis: true });
+        x += col.width;
+      }
+      doc.restore();
+      y += rowHeight;
+    };
+
+    drawHeader();
+    if (!rows.length) {
+      doc.font("Helvetica").fontSize(8.5).fillColor("#4b5f78").text(emptyText, left + 4, y + 5);
+      y += 22;
+      return;
+    }
+    rows.forEach((row, index) => {
+      if (y + rowHeight > bottomLimit) {
+        doc.addPage();
+        y = 36;
+        drawHeader();
+      }
+      if (index % 2 === 1) {
+        doc.save();
+        doc.rect(left, y, tableWidth, rowHeight).fill("#f2f5f9");
+        doc.restore();
+      }
+      let x = left;
+      doc.font("Helvetica").fontSize(7.5).fillColor("#0b1f3a");
+      for (const col of columns) {
+        const value = row[col.key];
+        doc.text(value === null || value === undefined ? "—" : String(value), x + 4, y + 5, {
+          width: col.width - 8,
+          lineBreak: false,
+          ellipsis: true,
+        });
+        x += col.width;
+      }
+      y += rowHeight;
+    });
+    y += 16;
+  };
+
+  drawSection(
+    "Company overview & plan usage",
+    [
+      { key: "field", header: "Detail", width: 180 },
+      { key: "value", header: "Value", width: tableWidth - 180 },
+    ],
+    [
+      { field: "Company name", value: company.name },
+      { field: "Company code", value: company.code },
+      { field: "Status", value: humanizeReportKey(company.status) },
+      { field: "Accounts", value: `${company.counts.users} / ${company.maxUsers}` },
+      { field: "Assets", value: `${company.counts.assets} / ${company.maxAssets}` },
+      { field: "Locations", value: `${company.counts.locations} / ${company.maxLocations}` },
+      { field: "Holders", value: String(company.counts.holders) },
+      { field: "Warranty warning window", value: `${company.warrantyWarnDays} days` },
+      { field: "Public QR found-asset page", value: company.foundPageEnabled ? "Enabled" : "Disabled" },
+      { field: "Created", value: company.createdAt.slice(0, 10) },
+    ],
+    "",
+  );
+
+  drawSection(
+    "Locations",
+    [
+      { key: "code", header: "Code", width: 70 },
+      { key: "name", header: "Name", width: 155 },
+      { key: "address", header: "Address", width: tableWidth - 290 },
+      { key: "status", header: "Status", width: 65 },
+    ],
+    locations.map((l) => ({
+      code: l.code,
+      name: l.name,
+      address: l.address || "—",
+      status: l.isActive ? "Active" : "Inactive",
+    })),
+    "No locations added yet.",
+  );
+
+  drawSection(
+    "Licenses",
+    [
+      { key: "name", header: "License", width: 145 },
+      { key: "vendor", header: "Vendor", width: 95 },
+      { key: "seats", header: "Seats", width: 42 },
+      { key: "startDate", header: "Start", width: 66 },
+      { key: "endDate", header: "End", width: 66 },
+      { key: "status", header: "Status", width: tableWidth - 414 },
+    ],
+    licenses.map((lic) => {
+      let statusLabel = humanizeReportKey(lic.status);
+      if (lic.status === "expiring_soon" && lic.daysLeft !== null) {
+        statusLabel = lic.daysLeft === 0 ? "Expires today" : `Expires in ${lic.daysLeft}d`;
+      } else if (lic.status === "expired" && lic.daysLeft !== null) {
+        statusLabel = `Expired ${Math.abs(lic.daysLeft)}d ago`;
+      } else if (lic.status === "unknown" || lic.status === "none") {
+        statusLabel = "No expiry";
+      }
+      return {
+        name: lic.name,
+        vendor: lic.vendor || "—",
+        seats: lic.seats !== null ? String(lic.seats) : "—",
+        startDate: lic.startDate || "—",
+        endDate: lic.endDate || "—",
+        status: statusLabel,
+      };
+    }),
+    "No licenses tracked for this company.",
+  );
+
+  const range = doc.bufferedPageRange();
+  for (let i = 0; i < range.count; i++) {
+    doc.switchToPage(range.start + i);
+    doc
+      .font("Helvetica")
+      .fontSize(7)
+      .fillColor("#6b7f95")
+      .text(`Page ${i + 1} of ${range.count}`, left, doc.page.height - 30, {
+        width: tableWidth,
+        align: "right",
+        lineBreak: false,
+      });
+  }
+  return toBuffer(doc);
+}

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, Modal, PageHead, Pill, fmtDate, fmtDateTime, humanize } from "../ui.jsx";
-import { CompanyStatusPill, ErrorPanel, LoadingPanel, Pager, RefreshIndicator, SearchClear, useApi, useDebouncedValue } from "../backend-ui.jsx";
+import { CompanyStatusPill, DownloadButton, ErrorPanel, LoadingPanel, Pager, RefreshIndicator, SearchClear, useApi, useDebouncedValue } from "../backend-ui.jsx";
 
 const emptyForm = {
   code: "",
@@ -580,7 +580,6 @@ function CompanyDetailModal({ company, canManage, onClose, onOpenWorkspace, onEd
   const counts = p.counts || company.counts || {};
   const locations = d?.locations || [];
   const licenses = d?.licenses || [];
-  const enabledFeatures = (d?.profile?.features || []).filter((f) => f.enabled);
 
   return (
     <Modal
@@ -593,6 +592,12 @@ function CompanyDetailModal({ company, canManage, onClose, onOpenWorkspace, onEd
         <>
           <button type="button" className="btn subtle" onClick={onClose}>Close</button>
           <span className="top-spacer" />
+          <DownloadButton
+            path={`/companies/${p.id}/details.pdf`}
+            filename={`company-${String(p.code || "details").toLowerCase()}-details.pdf`}
+            label="Download PDF"
+            className="btn subtle"
+          />
           {canManage ? (
             <button
               type="button"
@@ -627,12 +632,11 @@ function CompanyDetailModal({ company, canManage, onClose, onOpenWorkspace, onEd
           <div className="detail-grid three">
             <div className="detail-item"><small>Company code</small><b className="mono">{p.code}</b></div>
             <div className="detail-item"><small>Status</small><div><CompanyStatusPill value={p.status} /></div></div>
-            <div className="detail-item"><small>Asset tag format</small><b className="mono">{p.assetNumberPattern || "—"}</b></div>
+            <div className="detail-item"><small>Warranty warning</small><b>{p.warrantyWarnDays ?? 90} days</b></div>
             <div className="detail-item"><small>Accounts</small><b>{counts.users ?? 0} / {p.maxUsers}</b></div>
             <div className="detail-item"><small>Assets</small><b>{counts.assets ?? 0} / {p.maxAssets}</b></div>
             <div className="detail-item"><small>Locations</small><b>{counts.locations ?? locations.length} / {p.maxLocations}</b></div>
             <div className="detail-item"><small>Holders</small><b>{counts.holders ?? 0}</b></div>
-            <div className="detail-item"><small>Warranty warning</small><b>{p.warrantyWarnDays ?? 90} days</b></div>
             <div className="detail-item"><small>QR found-asset page</small><b>{p.foundPageEnabled ? "Enabled" : "Disabled"}</b></div>
             <div className="detail-item"><small>Created</small><b>{fmtDateTime(p.createdAt)}</b></div>
             <div className="detail-item"><small>Last updated</small><b>{fmtDateTime(p.updatedAt)}</b></div>
@@ -701,17 +705,6 @@ function CompanyDetailModal({ company, canManage, onClose, onOpenWorkspace, onEd
               <div className="empty small">No licenses tracked for this company.</div>
             )}
           </section>
-
-          {enabledFeatures.length ? (
-            <div className="field">
-              <label>Enabled modules</label>
-              <div className="chip-row">
-                {enabledFeatures.map((f) => (
-                  <span key={f.key} className="pill gray">{humanize(f.key)}</span>
-                ))}
-              </div>
-            </div>
-          ) : null}
         </div>
       )}
     </Modal>
