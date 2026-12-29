@@ -53,6 +53,7 @@ import {
   serializeRole,
 } from "../lib/serializers.ts";
 import { requireAuth, requirePermission, requirePlatform, requireSuperAdmin } from "../middleware/auth.ts";
+import { revokeCompanyScannerDevices } from "./scanner.ts";
 import { multiTokenWhere } from "../services/search.service.ts";
 import { z } from "zod";
 
@@ -654,6 +655,7 @@ export function companiesRouter(): Router {
               data: { revokedAt: new Date() },
             });
           }
+          await revokeCompanyScannerDevices(tx, company.id, actor.userId, `Company ${input.status.toLowerCase()}`);
         }
         await writeAudit(tx, {
           companyId: company.id,
@@ -704,6 +706,7 @@ export function companiesRouter(): Router {
           data: { deletedAt: now },
         });
         await tx.managerAssignment.deleteMany({ where: { companyId: company.id } });
+        await revokeCompanyScannerDevices(tx, company.id, actor.userId, "Company deleted");
         await writeAudit(tx, {
           companyId: company.id,
           actor: auditActor(actor),

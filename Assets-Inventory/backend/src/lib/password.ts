@@ -49,6 +49,16 @@ export function randomToken(bytes = 48): string {
   return crypto.randomBytes(bytes).toString("base64url");
 }
 
+import { QR_ALPHABET, QR_BODY_LENGTH, computeQrCheckChar } from "@assetflow/shared";
+
 export function randomPublicId(): string {
-  return crypto.randomBytes(12).toString("hex");
+  let body = "";
+  for (let i = 0; i < QR_BODY_LENGTH; i++) {
+    body += QR_ALPHABET[crypto.randomInt(QR_ALPHABET.length)];
+  }
+  return body + computeQrCheckChar(body);
+}
+
+export function hmacSha256(secret: string, value: string): string {
+  return crypto.createHmac("sha256", secret).update(value).digest("hex");
 }

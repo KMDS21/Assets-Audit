@@ -9,6 +9,7 @@ import { generateTempPassword, hashPassword } from "../lib/password.ts";
 import { withSystemDb, type Db } from "../lib/prisma.ts";
 import { serializeUser } from "../lib/serializers.ts";
 import { requireAuth, requirePermission } from "../middleware/auth.ts";
+import { revokeUserScannerDevices } from "./scanner.ts";
 
 async function providerRoleId(tx: Db, key: "PROVIDER_MANAGER" | "SUPER_ADMIN"): Promise<string> {
   const role = await tx.role.findFirst({ where: { companyId: null, key } });
@@ -137,6 +138,7 @@ export function providerRouter(): Router {
         });
         if (input.isActive === false) {
           await tx.refreshToken.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+          await revokeUserScannerDevices(tx, id, actor.userId, "Account deactivated");
         }
         await writeAudit(tx, {
           companyId: null,
@@ -224,6 +226,7 @@ export function providerRouter(): Router {
           where: { userId: id, revokedAt: null },
           data: { revokedAt: now },
         });
+        await revokeUserScannerDevices(tx, id, actor.userId, "Account deleted");
         await writeAudit(tx, {
           companyId: null,
           actor: { userId: actor.userId, name: actor.name, roleKey: actor.roleKey },

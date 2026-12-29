@@ -5,8 +5,10 @@ import { assetListQuerySchema } from "@assetflow/shared";
 import { loadConfig } from "../config/env.ts";
 import { authorizeCompany, loadActor, type AccessContext } from "../lib/access.ts";
 import { loadAssetForActor, canViewAllAssets } from "../lib/asset-service.ts";
+import { writeAudit } from "../lib/audit.ts";
 import { badRequest, notFound, unauthorized } from "../lib/errors.ts";
 import { ah, query, uuidParam } from "../lib/http.ts";
+import { randomPublicId } from "../lib/password.ts";
 import { generateLabelsPdf, generateQrPng, type LabelInput } from "../lib/pdf.ts";
 import { withScopedDb, withSystemDb } from "../lib/prisma.ts";
 import { assetInclude, type AssetFull } from "../lib/serializers.ts";
@@ -162,6 +164,69 @@ export function labelsRouter(): Router {
       res.setHeader("Content-Disposition", `inline; filename="asset-${publicId}.png"`);
       res.setHeader("Cache-Control", "private, max-age=300");
       res.send(png);
+    }),
+  );
+
+  router.post(
+    "/assets/:id/qr/reissue",
+    requireAuth,
+    requireFeature("labels"),
+    requirePlatform,
+    requirePermission("qr_reissue", "assets_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const id = uuidParam(req.params.id, "Asset");
+      const result = await withScopedDb(actor, async (tx) => {
+        const asset = await loadAssetForActor(tx, actor, id);
+        let nextPublicId = randomPublicId();
+        for (let i = 0; i < 5; i++) {
+          const [assetClash, retiredClash] = await Promise.all([
+            tx.asset.findUnique({ where: { publicId: nextPublicId }, select: { id: true } }),
+            tx.retiredQrId.findUnique({ where: { publicId: nextPublicId }, select: { id: true } }),
+          ]);
+          if (!assetClash && !retiredClash) break;
+          nextPublicId = randomPublicId();
+        }
+        const now = new Date();
+        await tx.retiredQrId.create({
+          data: {
+            companyId: asset.companyId,
+            assetId: asset.id,
+            publicId: asset.publicId,
+            retiredAt: now,
+            retiredByUserId: actor.userId,
+          },
+        });
+        const updated = await tx.asset.update({
+          where: { id: asset.id },
+          data: {
+            publicId: nextPublicId,
+            qrVersion: { increment: 1 },
+            qrIssuedAt: now,
+          },
+          select: { id: true, publicId: true, qrVersion: true, qrIssuedAt: true },
+        });
+        await writeAudit(tx, {
+          companyId: asset.companyId,
+          actor: { userId: actor.userId, name: actor.name, roleKey: actor.roleKey },
+          action: "asset_qr_reissued",
+          entityType: "asset",
+          entityId: asset.id,
+          entityLabel: asset.assetNumber,
+          summary: `Re-issued QR label for ${asset.assetNumber} (v${updated.qrVersion})`,
+          details: { qrVersion: updated.qrVersion },
+        });
+        return {
+          assetId: updated.id,
+          publicId: updated.publicId,
+          qrVersion: updated.qrVersion,
+          qrIssuedAt: updated.qrIssuedAt.toISOString(),
+          qrPath: `/q/${updated.publicId}`,
+          qrUrl: qrUrlFor(updated.publicId),
+          qrImageUrl: `/api/v1/assets/${updated.id}/qr.png`,
+        };
+      });
+      res.json(result);
     }),
   );
 
