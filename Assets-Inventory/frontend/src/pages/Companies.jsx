@@ -13,6 +13,8 @@ const emptyForm = {
   maxLocations: 5,
   managerId: "",
   locations: [],
+  hasLicenses: false,
+  licenses: [],
 };
 
 function CompanyForm({ open, company, managers, onClose, onSaved }) {
@@ -40,25 +42,39 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
         maxLocations: company.maxLocations ?? 5,
         managerId: "",
         locations: [],
+        hasLicenses: false,
+        licenses: [],
       });
       if (company.id) {
         setLocationsLoading(true);
-        api(`/companies/${company.id}/locations`)
-          .then((res) => {
+        Promise.all([
+          api(`/companies/${company.id}/locations`),
+          api(`/companies/${company.id}/licenses`).catch(() => ({ items: [] })),
+        ])
+          .then(([locRes, licRes]) => {
             if (cancelled) return;
-            const locs = (res.items || []).map((loc) => ({
+            const locs = (locRes.items || []).map((loc) => ({
               id: loc.id,
               code: loc.code || "",
               name: loc.name || "",
               address: loc.address || "",
               isActive: loc.isActive ?? true,
             }));
-            setForm((f) => ({ ...f, locations: locs }));
+            const lics = (licRes.items || []).map((lic) => ({
+              id: lic.id,
+              name: lic.name || "",
+              vendor: lic.vendor || "",
+              seats: lic.seats ?? "",
+              startDate: lic.startDate || "",
+              endDate: lic.endDate || "",
+              notes: lic.notes || "",
+            }));
+            setForm((f) => ({ ...f, locations: locs, hasLicenses: lics.length > 0, licenses: lics }));
             setLocationsLoaded(true);
           })
           .catch((err) => {
             if (cancelled) return;
-            setError(err?.message || "The company locations could not be loaded.");
+            setError(err?.message || "The company details could not be loaded.");
           })
           .finally(() => {
             if (!cancelled) setLocationsLoading(false);
@@ -67,7 +83,7 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
         setLocationsLoaded(true);
       }
     } else {
-      setForm({ ...emptyForm, locations: [] });
+      setForm({ ...emptyForm, locations: [], hasLicenses: false, licenses: [] });
       setLocationsLoaded(true);
     }
     return () => {
@@ -85,6 +101,20 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
     }));
   const removeLocation = (index) =>
     setForm((f) => ({ ...f, locations: f.locations.filter((_, i) => i !== index) }));
+
+  const addLicense = () =>
+    setForm((f) => ({
+      ...f,
+      hasLicenses: true,
+      licenses: [...f.licenses, { name: "", vendor: "", seats: "", startDate: "", endDate: "", notes: "" }],
+    }));
+  const updateLicense = (index, key, value) =>
+    setForm((f) => ({
+      ...f,
+      licenses: f.licenses.map((lic, i) => (i === index ? { ...lic, [key]: value } : lic)),
+    }));
+  const removeLicense = (index) =>
+    setForm((f) => ({ ...f, licenses: f.licenses.filter((_, i) => i !== index) }));
 
   const submit = async (e) => {
     e.preventDefault();
@@ -113,6 +143,27 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
       );
       return;
     }
+    const normalizedLicenses = form.hasLicenses
+      ? form.licenses
+          .map((lic) => ({
+            ...(lic.id ? { id: lic.id } : {}),
+            name: lic.name.trim(),
+            vendor: lic.vendor.trim() || undefined,
+            seats: lic.seats !== "" && lic.seats !== null && lic.seats !== undefined ? Number(lic.seats) : undefined,
+            startDate: lic.startDate || undefined,
+            endDate: lic.endDate || undefined,
+            notes: lic.notes.trim() || undefined,
+          }))
+          .filter((lic) => lic.id || lic.name || lic.vendor || lic.startDate || lic.endDate || lic.notes)
+      : [];
+    if (normalizedLicenses.some((lic) => !lic.name)) {
+      setError("Each license needs a name.");
+      return;
+    }
+    if (normalizedLicenses.some((lic) => lic.startDate && lic.endDate && lic.endDate < lic.startDate)) {
+      setError("A license's end date cannot be before its start date.");
+      return;
+    }
     setBusy(true);
     try {
       if (editing) {
@@ -124,6 +175,7 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
             maxAssets: Number(form.maxAssets),
             maxLocations: Number(form.maxLocations),
             locations: normalizedLocations,
+            licenses: normalizedLicenses,
           },
         });
         toast("Company updated");
@@ -137,6 +189,7 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
           maxLocations: Number(form.maxLocations),
           ...(form.managerId ? { managerId: form.managerId } : {}),
           ...(normalizedLocations.length ? { locations: normalizedLocations } : {}),
+          ...(normalizedLicenses.length ? { licenses: normalizedLicenses } : {}),
         };
         const created = await api("/companies", { method: "POST", body });
         toast(`Company ${created.code} created`);
@@ -312,6 +365,126 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
                 ) : (
                   <p className="muted small">No locations added yet.</p>
                 )}
+          </div>
+          <div className="field full" style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+            <div className="panel-head" style={{ padding: 0, marginBottom: 8 }}>
+              <div>
+                <label className="check-line">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.hasLicenses)}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setForm((f) => ({
+                        ...f,
+                        hasLicenses: checked,
+                        licenses:
+                          checked && !f.licenses.length
+                            ? [{ name: "", vendor: "", seats: "", startDate: "", endDate: "", notes: "" }]
+                            : f.licenses,
+                      }));
+                    }}
+                  />
+                  <span><b>Track company licenses</b></span>
+                </label>
+                <p className="muted small">
+                  Optional. Track software or service license names and start/end dates (no license keys stored).
+                </p>
+              </div>
+              {form.hasLicenses ? (
+                <button type="button" className="btn subtle sm" onClick={addLicense} disabled={locationsLoading}>
+                  <Icon name="plus" size={15} /> Add license
+                </button>
+              ) : null}
+            </div>
+            {form.hasLicenses ? (
+              form.licenses.length ? (
+                <div className="form-stack">
+                  {form.licenses.map((lic, index) => (
+                    <div key={lic.id || index} className="field-builder-row">
+                      <div className="form-grid three">
+                        <div className="field">
+                          <label htmlFor={`licName${index}`}>License name *</label>
+                          <input
+                            id={`licName${index}`}
+                            value={lic.name}
+                            onChange={(e) => updateLicense(index, "name", e.target.value)}
+                            maxLength={160}
+                            placeholder="e.g. Microsoft 365"
+                            required
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`licVendor${index}`}>Vendor</label>
+                          <input
+                            id={`licVendor${index}`}
+                            value={lic.vendor}
+                            onChange={(e) => updateLicense(index, "vendor", e.target.value)}
+                            maxLength={160}
+                            placeholder="e.g. Microsoft"
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`licSeats${index}`}>Seats / Qty</label>
+                          <input
+                            id={`licSeats${index}`}
+                            type="number"
+                            min="1"
+                            max="100000"
+                            value={lic.seats}
+                            onChange={(e) => updateLicense(index, "seats", e.target.value)}
+                            placeholder="Optional"
+                          />
+                        </div>
+                      </div>
+                      <div className="form-grid three">
+                        <div className="field">
+                          <label htmlFor={`licStart${index}`}>Start date</label>
+                          <input
+                            id={`licStart${index}`}
+                            type="date"
+                            value={lic.startDate}
+                            onChange={(e) => updateLicense(index, "startDate", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`licEnd${index}`}>End date</label>
+                          <input
+                            id={`licEnd${index}`}
+                            type="date"
+                            value={lic.endDate}
+                            min={lic.startDate || undefined}
+                            onChange={(e) => updateLicense(index, "endDate", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`licNotes${index}`}>Notes</label>
+                          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                            <input
+                              id={`licNotes${index}`}
+                              value={lic.notes}
+                              onChange={(e) => updateLicense(index, "notes", e.target.value)}
+                              maxLength={500}
+                              placeholder="Renewal ref"
+                            />
+                            <button
+                              type="button"
+                              className="btn sm danger ghost"
+                              onClick={() => removeLicense(index)}
+                              aria-label={`Remove license ${index + 1}`}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="muted small">No licenses added yet. Click &ldquo;Add license&rdquo; to add one.</p>
+              )
+            ) : null}
           </div>
         </div>
         <div className="error-text" role="alert">{error}</div>

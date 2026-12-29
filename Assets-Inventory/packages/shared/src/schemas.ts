@@ -60,6 +60,30 @@ export const locationSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+const optionalPositiveInt = z.preprocess(
+  emptyToUndefined,
+  z.coerce.number().int().min(1, "Must be at least 1.").max(100000).optional(),
+);
+
+const companyLicenseBaseSchema = z.object({
+  name: requiredText("License name", 160),
+  vendor: optionalText(160),
+  seats: optionalPositiveInt,
+  startDate: isoDate.optional(),
+  endDate: isoDate.optional(),
+  notes: optionalText(500),
+});
+
+export const companyLicenseSchema = companyLicenseBaseSchema.refine(
+  (v) => !v.startDate || !v.endDate || v.endDate >= v.startDate,
+  { message: "License end date cannot be before start date.", path: ["endDate"] },
+);
+
+export const companyLicenseUpdateSchema = companyLicenseBaseSchema.partial().refine(
+  (v) => !v.startDate || !v.endDate || v.endDate >= v.startDate,
+  { message: "License end date cannot be before start date.", path: ["endDate"] },
+);
+
 export const companyCreateSchema = z.object({
   name: requiredText("Company name", 160),
   code: requiredCode("Company code", 20),
@@ -72,6 +96,8 @@ export const companyCreateSchema = z.object({
   managerId: z.preprocess(emptyToUndefined, uuidSchema.optional()),
   // Optional locations created together with the company and owned by it.
   locations: z.array(locationSchema).max(1000).optional(),
+  // Optional licenses created together with the company.
+  licenses: z.array(companyLicenseSchema).max(200).optional(),
 });
 
 export const companyUpdateSchema = z.object({
@@ -82,6 +108,18 @@ export const companyUpdateSchema = z.object({
   // Optional full location list. When present, existing locations missing from
   // the list are soft-deleted and rows without an id are created.
   locations: z.array(locationSchema.extend({ id: uuidSchema.optional() })).max(1000).optional(),
+  // Optional full license list. When present, missing licenses are soft-deleted.
+  licenses: z
+    .array(
+      companyLicenseBaseSchema
+        .extend({ id: uuidSchema.optional() })
+        .refine((v) => !v.startDate || !v.endDate || v.endDate >= v.startDate, {
+          message: "License end date cannot be before start date.",
+          path: ["endDate"],
+        }),
+    )
+    .max(200)
+    .optional(),
 });
 
 export const companyStatusSchema = z.object({

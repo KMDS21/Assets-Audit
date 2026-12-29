@@ -89,6 +89,39 @@ export function serializeCompany(company: {
   };
 }
 
+export function serializeCompanyLicense(
+  lic: {
+    id: string;
+    companyId: string;
+    name: string;
+    vendor: string | null;
+    seats: number | null;
+    startDate: Date | null;
+    endDate: Date | null;
+    notes: string | null;
+    createdAt: Date;
+    updatedAt: Date;
+  },
+  warnDays = 90,
+) {
+  const status = deriveWarrantyState({ hasWarranty: true, warrantyEnd: lic.endDate }, warnDays);
+  const daysLeft = warrantyDaysLeft({ hasWarranty: true, warrantyEnd: lic.endDate });
+  return {
+    id: lic.id,
+    companyId: lic.companyId,
+    name: lic.name,
+    vendor: lic.vendor,
+    seats: lic.seats,
+    startDate: formatDateOnly(lic.startDate),
+    endDate: formatDateOnly(lic.endDate),
+    notes: lic.notes,
+    status,
+    daysLeft,
+    createdAt: lic.createdAt.toISOString(),
+    updatedAt: lic.updatedAt.toISOString(),
+  };
+}
+
 export function serializeLocation(loc: {
   id: string;
   companyId: string;

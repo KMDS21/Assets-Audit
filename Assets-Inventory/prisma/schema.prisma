@@ -81,6 +81,7 @@ model Company {
   assets             Asset[]
   movements          AssetMovement[]     @relation("MovementCompany")
   conditionLogs      AssetConditionLog[]
+  licenses           CompanyLicense[]
 
   @@index([deletedAt])
   @@index([deletedAt, name])
@@ -489,4 +490,24 @@ model AuditLog {
   @@index([companyId, action, createdAt(sort: Desc)])
   @@index([companyId, actorRole, createdAt(sort: Desc)])
   @@map("audit_logs")
+}
+
+model CompanyLicense {
+  id        String    @id @default(uuid()) @db.Uuid
+  companyId String    @db.Uuid
+  name      String
+  vendor    String?
+  seats     Int?
+  startDate DateTime? @db.Date
+  endDate   DateTime? @db.Date
+  notes     String?
+  deletedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([companyId, deletedAt, endDate])
+  @@map("company_licenses")
 }
