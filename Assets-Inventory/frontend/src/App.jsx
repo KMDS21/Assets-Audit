@@ -23,6 +23,7 @@ const ProviderTeam = lazy(() => import("./pages/ProviderTeam.jsx"));
 const Locations = lazy(() => import("./pages/Locations.jsx"));
 const PlatformReports = lazy(() => import("./pages/PlatformReports.jsx"));
 const PlatformActivity = lazy(() => import("./pages/PlatformActivity.jsx"));
+const Licenses = lazy(() => import("./pages/Licenses.jsx"));
 const ScannerDevices = lazy(() => import("./pages/ScannerDevices.jsx"));
 const ScannerApp = lazy(() => import("./pages/ScannerApp.jsx"));
 
@@ -30,6 +31,7 @@ const PAGE_MODULES = {
   companies: Companies,
   assets: Assets,
   movements: Movements,
+  licenses: Licenses,
   holders: Holders,
   people: People,
   setup: Setup,

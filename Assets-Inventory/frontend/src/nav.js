@@ -14,6 +14,7 @@ export function workspaceNav(session, company) {
   const items = [
     { key: "assets", label: "Assets", icon: "assets", show: true },
     { key: "movements", label: "Movements", icon: "movements", show: true },
+    { key: "licenses", label: "Licenses", icon: "tag", show: true },
   ];
   const feature = (key) => (typeof session.hasFeature === "function" ? session.hasFeature(key) : true);
   if (isProvider) {

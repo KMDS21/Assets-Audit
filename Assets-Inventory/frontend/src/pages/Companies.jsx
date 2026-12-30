@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
-import { Icon, Modal, PageHead, Pill, humanize } from "../ui.jsx";
-import { CompanyStatusPill, ErrorPanel, LoadingPanel, Pager, RefreshIndicator, SearchClear, useApi, useDebouncedValue } from "../backend-ui.jsx";
+import { Icon, Modal, PageHead, Pill, fmtDate, fmtDateTime, humanize } from "../ui.jsx";
+import { CompanyStatusPill, DownloadButton, ErrorPanel, LoadingPanel, Pager, RefreshIndicator, SearchClear, useApi, useDebouncedValue } from "../backend-ui.jsx";
 
 const emptyForm = {
   code: "",
@@ -13,6 +13,8 @@ const emptyForm = {
   maxLocations: 5,
   managerId: "",
   locations: [],
+  hasLicenses: false,
+  licenses: [],
 };
 
 function CompanyForm({ open, company, managers, onClose, onSaved }) {
@@ -40,25 +42,39 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
         maxLocations: company.maxLocations ?? 5,
         managerId: "",
         locations: [],
+        hasLicenses: false,
+        licenses: [],
       });
       if (company.id) {
         setLocationsLoading(true);
-        api(`/companies/${company.id}/locations`)
-          .then((res) => {
+        Promise.all([
+          api(`/companies/${company.id}/locations`),
+          api(`/companies/${company.id}/licenses`).catch(() => ({ items: [] })),
+        ])
+          .then(([locRes, licRes]) => {
             if (cancelled) return;
-            const locs = (res.items || []).map((loc) => ({
+            const locs = (locRes.items || []).map((loc) => ({
               id: loc.id,
               code: loc.code || "",
               name: loc.name || "",
               address: loc.address || "",
               isActive: loc.isActive ?? true,
             }));
-            setForm((f) => ({ ...f, locations: locs }));
+            const lics = (licRes.items || []).map((lic) => ({
+              id: lic.id,
+              name: lic.name || "",
+              vendor: lic.vendor || "",
+              seats: lic.seats ?? "",
+              startDate: lic.startDate || "",
+              endDate: lic.endDate || "",
+              notes: lic.notes || "",
+            }));
+            setForm((f) => ({ ...f, locations: locs, hasLicenses: lics.length > 0, licenses: lics }));
             setLocationsLoaded(true);
           })
           .catch((err) => {
             if (cancelled) return;
-            setError(err?.message || "The company locations could not be loaded.");
+            setError(err?.message || "The company details could not be loaded.");
           })
           .finally(() => {
             if (!cancelled) setLocationsLoading(false);
@@ -67,7 +83,7 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
         setLocationsLoaded(true);
       }
     } else {
-      setForm({ ...emptyForm, locations: [] });
+      setForm({ ...emptyForm, locations: [], hasLicenses: false, licenses: [] });
       setLocationsLoaded(true);
     }
     return () => {
@@ -85,6 +101,20 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
     }));
   const removeLocation = (index) =>
     setForm((f) => ({ ...f, locations: f.locations.filter((_, i) => i !== index) }));
+
+  const addLicense = () =>
+    setForm((f) => ({
+      ...f,
+      hasLicenses: true,
+      licenses: [...f.licenses, { name: "", vendor: "", seats: "", startDate: "", endDate: "", notes: "" }],
+    }));
+  const updateLicense = (index, key, value) =>
+    setForm((f) => ({
+      ...f,
+      licenses: f.licenses.map((lic, i) => (i === index ? { ...lic, [key]: value } : lic)),
+    }));
+  const removeLicense = (index) =>
+    setForm((f) => ({ ...f, licenses: f.licenses.filter((_, i) => i !== index) }));
 
   const submit = async (e) => {
     e.preventDefault();
@@ -113,6 +143,27 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
       );
       return;
     }
+    const normalizedLicenses = form.hasLicenses
+      ? form.licenses
+          .map((lic) => ({
+            ...(lic.id ? { id: lic.id } : {}),
+            name: lic.name.trim(),
+            vendor: lic.vendor.trim() || undefined,
+            seats: lic.seats !== "" && lic.seats !== null && lic.seats !== undefined ? Number(lic.seats) : undefined,
+            startDate: lic.startDate || undefined,
+            endDate: lic.endDate || undefined,
+            notes: lic.notes.trim() || undefined,
+          }))
+          .filter((lic) => lic.id || lic.name || lic.vendor || lic.startDate || lic.endDate || lic.notes)
+      : [];
+    if (normalizedLicenses.some((lic) => !lic.name)) {
+      setError("Each license needs a name.");
+      return;
+    }
+    if (normalizedLicenses.some((lic) => lic.startDate && lic.endDate && lic.endDate < lic.startDate)) {
+      setError("A license's end date cannot be before its start date.");
+      return;
+    }
     setBusy(true);
     try {
       if (editing) {
@@ -124,6 +175,7 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
             maxAssets: Number(form.maxAssets),
             maxLocations: Number(form.maxLocations),
             locations: normalizedLocations,
+            licenses: normalizedLicenses,
           },
         });
         toast("Company updated");
@@ -137,6 +189,7 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
           maxLocations: Number(form.maxLocations),
           ...(form.managerId ? { managerId: form.managerId } : {}),
           ...(normalizedLocations.length ? { locations: normalizedLocations } : {}),
+          ...(normalizedLicenses.length ? { licenses: normalizedLicenses } : {}),
         };
         const created = await api("/companies", { method: "POST", body });
         toast(`Company ${created.code} created`);
@@ -313,6 +366,126 @@ function CompanyForm({ open, company, managers, onClose, onSaved }) {
                   <p className="muted small">No locations added yet.</p>
                 )}
           </div>
+          <div className="field full" style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+            <div className="panel-head" style={{ padding: 0, marginBottom: 8 }}>
+              <div>
+                <label className="check-line">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.hasLicenses)}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setForm((f) => ({
+                        ...f,
+                        hasLicenses: checked,
+                        licenses:
+                          checked && !f.licenses.length
+                            ? [{ name: "", vendor: "", seats: "", startDate: "", endDate: "", notes: "" }]
+                            : f.licenses,
+                      }));
+                    }}
+                  />
+                  <span><b>Track company licenses</b></span>
+                </label>
+                <p className="muted small">
+                  Optional. Track software or service license names and start/end dates (no license keys stored).
+                </p>
+              </div>
+              {form.hasLicenses ? (
+                <button type="button" className="btn subtle sm" onClick={addLicense} disabled={locationsLoading}>
+                  <Icon name="plus" size={15} /> Add license
+                </button>
+              ) : null}
+            </div>
+            {form.hasLicenses ? (
+              form.licenses.length ? (
+                <div className="form-stack">
+                  {form.licenses.map((lic, index) => (
+                    <div key={lic.id || index} className="field-builder-row">
+                      <div className="form-grid three">
+                        <div className="field">
+                          <label htmlFor={`licName${index}`}>License name *</label>
+                          <input
+                            id={`licName${index}`}
+                            value={lic.name}
+                            onChange={(e) => updateLicense(index, "name", e.target.value)}
+                            maxLength={160}
+                            placeholder="e.g. Microsoft 365"
+                            required
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`licVendor${index}`}>Vendor</label>
+                          <input
+                            id={`licVendor${index}`}
+                            value={lic.vendor}
+                            onChange={(e) => updateLicense(index, "vendor", e.target.value)}
+                            maxLength={160}
+                            placeholder="e.g. Microsoft"
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`licSeats${index}`}>Seats / Qty</label>
+                          <input
+                            id={`licSeats${index}`}
+                            type="number"
+                            min="1"
+                            max="100000"
+                            value={lic.seats}
+                            onChange={(e) => updateLicense(index, "seats", e.target.value)}
+                            placeholder="Optional"
+                          />
+                        </div>
+                      </div>
+                      <div className="form-grid three">
+                        <div className="field">
+                          <label htmlFor={`licStart${index}`}>Start date</label>
+                          <input
+                            id={`licStart${index}`}
+                            type="date"
+                            value={lic.startDate}
+                            onChange={(e) => updateLicense(index, "startDate", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`licEnd${index}`}>End date</label>
+                          <input
+                            id={`licEnd${index}`}
+                            type="date"
+                            value={lic.endDate}
+                            min={lic.startDate || undefined}
+                            onChange={(e) => updateLicense(index, "endDate", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`licNotes${index}`}>Notes</label>
+                          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                            <input
+                              id={`licNotes${index}`}
+                              value={lic.notes}
+                              onChange={(e) => updateLicense(index, "notes", e.target.value)}
+                              maxLength={500}
+                              placeholder="Renewal ref"
+                            />
+                            <button
+                              type="button"
+                              className="btn sm danger ghost"
+                              onClick={() => removeLicense(index)}
+                              aria-label={`Remove license ${index + 1}`}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="muted small">No licenses added yet. Click &ldquo;Add license&rdquo; to add one.</p>
+              )
+            ) : null}
+          </div>
         </div>
         <div className="error-text" role="alert">{error}</div>
       </form>
@@ -375,12 +548,172 @@ function StatusModal({ company, onClose, onSaved }) {
   );
 }
 
+const LICENSE_STATUS_BADGE = {
+  active: { tone: "green", label: "Active" },
+  expiring_soon: { tone: "amber", label: "Expiring soon" },
+  expired: { tone: "red", label: "Expired" },
+  unknown: { tone: "sky", label: "No expiry" },
+  none: { tone: "gray", label: "No expiry" },
+};
+
+function CompanyDetailModal({ company, canManage, onClose, onOpenWorkspace, onEdit }) {
+  const details = useApi(
+    async (signal) => {
+      if (!company?.id) return null;
+      const profile = await api(`/companies/${company.id}?include=details`, { signal });
+      return {
+        profile,
+        locations: profile.locations || [],
+        licenses: profile.licenses || [],
+      };
+    },
+    [company?.id],
+  );
+
+  if (!company) return null;
+  const d = details.data;
+  const p = d?.profile || company;
+  const counts = p.counts || company.counts || {};
+  const locations = d?.locations || [];
+  const licenses = d?.licenses || [];
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={p.name}
+      sub={`${p.code} · Company details`}
+      wide
+      foot={
+        <>
+          <button type="button" className="btn subtle" onClick={onClose}>Close</button>
+          <span className="top-spacer" />
+          <DownloadButton
+            path={`/companies/${p.id}/details.pdf`}
+            filename={`company-${String(p.code || "details").toLowerCase()}-details.pdf`}
+            label="Download PDF"
+            className="btn subtle"
+          />
+          {canManage ? (
+            <button
+              type="button"
+              className="btn subtle"
+              onClick={() => {
+                onClose();
+                onEdit?.(p);
+              }}
+            >
+              <Icon name="edit" size={15} /> Edit
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => {
+              onClose();
+              onOpenWorkspace?.(p.id);
+            }}
+          >
+            Open workspace
+          </button>
+        </>
+      }
+    >
+      {details.loading && !d ? (
+        <LoadingPanel label="Loading company details…" />
+      ) : details.error && !d ? (
+        <ErrorPanel error={details.error} onRetry={details.reload} />
+      ) : (
+        <div className="form-stack">
+          <div className="detail-grid three">
+            <div className="detail-item"><small>Company code</small><b className="mono">{p.code}</b></div>
+            <div className="detail-item"><small>Status</small><div><CompanyStatusPill value={p.status} /></div></div>
+            <div className="detail-item"><small>Warranty warning</small><b>{p.warrantyWarnDays ?? 90} days</b></div>
+            <div className="detail-item"><small>Accounts</small><b>{counts.users ?? 0} / {p.maxUsers}</b></div>
+            <div className="detail-item"><small>Assets</small><b>{counts.assets ?? 0} / {p.maxAssets}</b></div>
+            <div className="detail-item"><small>Locations</small><b>{counts.locations ?? locations.length} / {p.maxLocations}</b></div>
+            <div className="detail-item"><small>Holders</small><b>{counts.holders ?? 0}</b></div>
+            <div className="detail-item"><small>QR found-asset page</small><b>{p.foundPageEnabled ? "Enabled" : "Disabled"}</b></div>
+            <div className="detail-item"><small>Created</small><b>{fmtDateTime(p.createdAt)}</b></div>
+            <div className="detail-item"><small>Last updated</small><b>{fmtDateTime(p.updatedAt)}</b></div>
+          </div>
+
+          <section className="panel">
+            <div className="panel-head">
+              <div><h3>Locations</h3><p>{locations.length} location{locations.length === 1 ? "" : "s"}</p></div>
+            </div>
+            {locations.length ? (
+              <div className="table-wrap">
+                <table className="data compact">
+                  <thead><tr><th>Code</th><th>Name</th><th>Address</th><th>Status</th></tr></thead>
+                  <tbody>
+                    {locations.map((loc) => (
+                      <tr key={loc.id}>
+                        <td className="mono"><b>{loc.code}</b></td>
+                        <td>{loc.name}</td>
+                        <td className="muted small">{loc.address || "—"}</td>
+                        <td><Pill tone={loc.isActive ? "green" : "gray"}>{loc.isActive ? "Active" : "Inactive"}</Pill></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="empty small">No locations added yet.</div>
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <div><h3>Licenses</h3><p>{licenses.length} license{licenses.length === 1 ? "" : "s"}</p></div>
+            </div>
+            {licenses.length ? (
+              <div className="table-wrap">
+                <table className="data compact">
+                  <thead><tr><th>License</th><th>Vendor</th><th>Seats</th><th>Start</th><th>End</th><th>Status</th></tr></thead>
+                  <tbody>
+                    {licenses.map((lic) => {
+                      const badge = LICENSE_STATUS_BADGE[lic.status] || LICENSE_STATUS_BADGE.unknown;
+                      let text = badge.label;
+                      if (lic.status === "expiring_soon" && lic.daysLeft !== null) {
+                        text = lic.daysLeft === 0 ? "Expires today" : `Expires in ${lic.daysLeft}d`;
+                      } else if (lic.status === "expired" && lic.daysLeft !== null) {
+                        text = `Expired ${Math.abs(lic.daysLeft)}d ago`;
+                      }
+                      return (
+                        <tr key={lic.id}>
+                          <td>
+                            <b>{lic.name}</b>
+                            {lic.notes ? <div className="muted tiny">{lic.notes}</div> : null}
+                          </td>
+                          <td>{lic.vendor || "—"}</td>
+                          <td>{lic.seats ?? "—"}</td>
+                          <td>{fmtDate(lic.startDate)}</td>
+                          <td>{fmtDate(lic.endDate)}</td>
+                          <td><Pill tone={badge.tone}>{text}</Pill></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="empty small">No licenses tracked for this company.</div>
+            )}
+          </section>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 export default function Companies() {
   const { can, selectCompany, isPlatform, companies: sessionCompanies, session, confirm, toast, reloadSession, clearCompany, activeCompany } = useApp();
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [detailCompany, setDetailCompany] = useState(null);
   const [statusCompany, setStatusCompany] = useState(null);
   const [managers, setManagers] = useState([]);
 
@@ -484,6 +817,7 @@ export default function Companies() {
                     <td>
                       <div className="toolbar-inline table-actions">
                         <button type="button" className="btn sm primary" onClick={() => selectCompany(c.id)}>Open</button>
+                        <button type="button" className="btn sm subtle" onClick={() => setDetailCompany(c)}>Details</button>
                         {can("companies_manage") ? <button type="button" className="btn sm subtle" onClick={() => { setEditing(c); setFormOpen(true); }}>Edit</button> : null}
                         {can("companies_manage") ? <button type="button" className="btn sm ghost" onClick={() => setStatusCompany(c)}>Status</button> : null}
                         {isSuperAdmin ? <button type="button" className="btn sm danger ghost" onClick={() => removeCompany(c)}>Delete</button> : null}
@@ -512,6 +846,18 @@ export default function Companies() {
           }
         }}
       />
+      {detailCompany ? (
+        <CompanyDetailModal
+          company={detailCompany}
+          canManage={can("companies_manage")}
+          onClose={() => setDetailCompany(null)}
+          onOpenWorkspace={(id) => selectCompany(id)}
+          onEdit={(c) => {
+            setEditing(c);
+            setFormOpen(true);
+          }}
+        />
+      ) : null}
       {statusCompany ? <StatusModal company={statusCompany} onClose={() => setStatusCompany(null)} onSaved={list.reload} /> : null}
     </>
   );

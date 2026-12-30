@@ -964,6 +964,7 @@ export default function Assets() {
   const companyId = activeCompany?.id || "";
   const [q, setQ] = useState(params.q || "");
   const [assignment, setAssignment] = useState("");
+  const [holderId, setHolderId] = useState(params.holderId || "");
   const [warranty, setWarranty] = useState("");
   const [locationId, setLocationId] = useState("");
   const [page, setPage] = useState(1);
@@ -973,31 +974,48 @@ export default function Assets() {
   const debouncedQ = useDebouncedValue(q, 300);
 
   useEffect(() => {
+    setHolderId("");
+    setLocationId("");
+    setPage(1);
+  }, [companyId]);
+
+  useEffect(() => {
     if (params.q !== undefined) {
       setQ(params.q || "");
       setPage(1);
     }
+    if (params.holderId !== undefined) {
+      setHolderId(params.holderId || "");
+      setPage(1);
+    }
     if (params.asset) setDetailId(params.asset);
-  }, [params.q, params.asset]);
+  }, [params.q, params.holderId, params.asset]);
 
-  const filters = { q: debouncedQ, assignment, warranty, locationId };
+  const filters = { q: debouncedQ, assignment, holderId, warranty, locationId };
   const list = useApi(
     (signal) =>
       companyId
         ? api(`/companies/${companyId}/assets${qs({ ...filters, page, pageSize: 20 })}`, { signal })
         : Promise.resolve({ items: [], total: 0, page: 1, totalPages: 1 }),
-    [companyId, debouncedQ, assignment, warranty, locationId, page],
+    [companyId, debouncedQ, assignment, holderId, warranty, locationId, page],
   );
 
   // Reference data is loaded once per company and only refreshed after mutations
   // that can change locations, categories, types or holders.
   const refs = useApi(
     async (signal) => {
-      if (!companyId || !isPlatform) return { locations: [], categories: [], types: [], holders: [] };
+      if (!companyId) return { locations: [], categories: [], types: [], holders: [] };
+      const canReadHolders = hasFeature("holders") && can("holders_manage", "assets_view");
+      if (!isPlatform) {
+        const holders = canReadHolders
+          ? await api(`/companies/${companyId}/holders?includeInactive=1`, { signal }).catch(() => ({ items: [] }))
+          : { items: [] };
+        return { locations: [], categories: [], types: [], holders: holders.items || [] };
+      }
       const [locations, categories, holders] = await Promise.all([
         api(`/companies/${companyId}/locations`, { signal }).catch(() => ({ items: [] })),
         api(`/companies/${companyId}/categories`, { signal }).catch(() => ({ items: [] })),
-        can("holders_manage") ? api(`/companies/${companyId}/holders?includeInactive=0`, { signal }).catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
+        canReadHolders ? api(`/companies/${companyId}/holders?includeInactive=1`, { signal }).catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
       ]);
       const categoryItems = categories.items || [];
       const typeItems = categoryItems.flatMap((c) =>
@@ -1032,10 +1050,11 @@ export default function Assets() {
     ...(isPlatform ? { companyId } : {}),
     q,
     assignment,
+    holderId,
     warranty,
     locationId,
   });
-  const hasAssetFilters = Boolean(q.trim() || assignment || warranty || locationId);
+  const hasAssetFilters = Boolean(q.trim() || assignment || holderId || warranty || locationId);
 
   if (!companyId) {
     return (
@@ -1073,11 +1092,41 @@ export default function Assets() {
             <input value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Search asset number, name, serial or holder" aria-label="Search assets" />
             <SearchClear value={q} onClear={() => { setQ(""); setPage(1); }} />
           </label>
-          <select className="select" value={assignment} onChange={(e) => { setAssignment(e.target.value); setPage(1); }} aria-label="Assignment">
+          <select
+            className="select"
+            value={assignment}
+            onChange={(e) => {
+              const next = e.target.value;
+              setAssignment(next);
+              if (next === "unassigned") setHolderId("");
+              setPage(1);
+            }}
+            aria-label="Assignment"
+          >
             <option value="">All assignments</option>
             <option value="assigned">Assigned</option>
             <option value="unassigned">Unassigned</option>
           </select>
+          {hasFeature("holders") && can("holders_manage", "assets_view") ? (
+            <select
+              className="select"
+              value={holderId}
+              onChange={(e) => {
+                const next = e.target.value;
+                setHolderId(next);
+                if (next && assignment === "unassigned") setAssignment("");
+                setPage(1);
+              }}
+              aria-label="Assigned user"
+            >
+              <option value="">All holders</option>
+              {refData.holders.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name}{h.isActive ? "" : " · Inactive"}
+                </option>
+              ))}
+            </select>
+          ) : null}
           <select className="select" value={warranty} onChange={(e) => { setWarranty(e.target.value); setPage(1); }} aria-label="Warranty">
             <option value="">All warranty states</option>
             <option value="active">Active</option>
@@ -1091,6 +1140,22 @@ export default function Assets() {
               <option value="">All locations</option>
               {refData.locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
             </select>
+          ) : null}
+          {hasAssetFilters ? (
+            <button
+              type="button"
+              className="btn sm subtle"
+              onClick={() => {
+                setQ("");
+                setAssignment("");
+                setHolderId("");
+                setWarranty("");
+                setLocationId("");
+                setPage(1);
+              }}
+            >
+              Clear filters
+            </button>
           ) : null}
         </div>
       </section>

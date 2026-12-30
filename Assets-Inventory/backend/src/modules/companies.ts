@@ -19,6 +19,8 @@ import {
   categorySchema,
   categoryUpdateSchema,
   companyCreateSchema,
+  companyLicenseSchema,
+  companyLicenseUpdateSchema,
   companyStatusSchema,
   companyUpdateSchema,
   featuresUpdateSchema,
@@ -42,16 +44,20 @@ import {
   normalizeFieldOptions,
 } from "../lib/custom-fields.ts";
 import { badRequest, conflict, forbidden, notFound } from "../lib/errors.ts";
-import { ah, body, query, uuidParam } from "../lib/http.ts";
+import { ah, body, parseDateOnly, query, uuidParam } from "../lib/http.ts";
 import { countCompanyLocations } from "../lib/locations.ts";
 import { previewNumbering, validatePatternOrThrow } from "../lib/numbering-service.ts";
+import { generateCompanyDetailsPdf } from "../lib/pdf.ts";
 import { withScopedDb, isUniqueViolation, type Db } from "../lib/prisma.ts";
 import {
   serializeAssetType,
   serializeCategory,
   serializeCompany,
+  serializeCompanyLicense,
+  serializeLocation,
   serializeRole,
 } from "../lib/serializers.ts";
+import { attachmentHeaders } from "../lib/tabular.ts";
 import { requireAuth, requirePermission, requirePlatform, requireSuperAdmin } from "../middleware/auth.ts";
 import { revokeCompanyScannerDevices } from "./scanner.ts";
 import { multiTokenWhere } from "../services/search.service.ts";
@@ -366,6 +372,29 @@ export function companiesRouter(): Router {
             details: { code: location.code, companyId: company.id },
           });
         }
+        for (const licInput of input.licenses ?? []) {
+          const lic = await tx.companyLicense.create({
+            data: {
+              companyId: company.id,
+              name: licInput.name.trim(),
+              vendor: licInput.vendor?.trim() || null,
+              seats: licInput.seats ?? null,
+              startDate: parseDateOnly(licInput.startDate),
+              endDate: parseDateOnly(licInput.endDate),
+              notes: licInput.notes?.trim() || null,
+            },
+          });
+          await writeAudit(tx, {
+            companyId: company.id,
+            actor: auditActor(actor),
+            action: "license_created",
+            entityType: "company_license",
+            entityId: lic.id,
+            entityLabel: lic.name,
+            summary: `Added license ${lic.name}`,
+            details: { startDate: licInput.startDate ?? null, endDate: licInput.endDate ?? null },
+          });
+        }
         await writeAudit(tx, {
           companyId: company.id,
           actor: auditActor(actor),
@@ -388,6 +417,7 @@ export function companiesRouter(): Router {
     ah(async (req, res) => {
       const actor = req.actor!;
       const companyId = uuidParam(req.params.companyId, "Company");
+      const includeDetails = String(req.query.include || "") === "details";
       if (actor.isPlatform) {
         if (!actor.isSuperAdmin && !actor.permissions.has("companies_manage")) {
           throw forbidden("You do not have permission to do this.", "FORBIDDEN");
@@ -407,6 +437,18 @@ export function companiesRouter(): Router {
               },
             },
             features: { select: { featureKey: true, enabled: true } },
+            ...(includeDetails
+              ? {
+                  locations: {
+                    where: { deletedAt: null },
+                    orderBy: { code: "asc" as const },
+                  },
+                  licenses: {
+                    where: { deletedAt: null },
+                    orderBy: [{ endDate: "asc" as const }, { name: "asc" as const }],
+                  },
+                }
+              : {}),
           },
         });
         const counts = {
@@ -418,9 +460,83 @@ export function companiesRouter(): Router {
         return {
           ...companyPayload(detail, counts),
           features: detail.features.map((f) => ({ key: f.featureKey, enabled: f.enabled })),
+          ...(includeDetails
+            ? {
+                locations: (detail.locations ?? []).map(serializeLocation),
+                licenses: (detail.licenses ?? []).map((l) => serializeCompanyLicense(l, detail.warrantyWarnDays)),
+              }
+            : {}),
         };
       });
       res.json(result);
+    }),
+  );
+
+  router.get(
+    "/companies/:companyId/details.pdf",
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      if (actor.isPlatform && !actor.isSuperAdmin && !actor.permissions.has("companies_manage")) {
+        throw forbidden("You do not have permission to do this.", "FORBIDDEN");
+      }
+      const data = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const [detail, locations, licenses] = await Promise.all([
+          tx.company.findUniqueOrThrow({
+            where: { id: company.id },
+            include: {
+              _count: {
+                select: {
+                  users: { where: { deletedAt: null } },
+                  assets: { where: { deletedAt: null } },
+                  locations: { where: { deletedAt: null } },
+                  holders: true,
+                },
+              },
+            },
+          }),
+          tx.location.findMany({
+            where: { companyId: company.id, deletedAt: null },
+            orderBy: { code: "asc" },
+          }),
+          tx.companyLicense.findMany({
+            where: { companyId: company.id, deletedAt: null },
+            orderBy: [{ endDate: "asc" }, { name: "asc" }],
+          }),
+        ]);
+        return {
+          company: {
+            code: detail.code,
+            name: detail.name,
+            status: detail.status,
+            warrantyWarnDays: detail.warrantyWarnDays,
+            foundPageEnabled: detail.foundPageEnabled,
+            maxUsers: detail.maxUsers,
+            maxAssets: detail.maxAssets,
+            maxLocations: detail.maxLocations,
+            createdAt: detail.createdAt.toISOString(),
+            counts: {
+              users: detail._count.users,
+              assets: detail._count.assets,
+              locations: detail._count.locations,
+              holders: detail._count.holders,
+            },
+          },
+          locations: locations.map((l) => ({
+            code: l.code,
+            name: l.name,
+            address: l.address,
+            isActive: l.isActive,
+          })),
+          licenses: licenses.map((l) => serializeCompanyLicense(l, detail.warrantyWarnDays)),
+        };
+      });
+      const generatedAt = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
+      const pdf = await generateCompanyDetailsPdf({ ...data, generatedAt });
+      const safeCode = data.company.code.toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+      res.set(attachmentHeaders(`company-${safeCode}-details.pdf`, "application/pdf"));
+      res.send(pdf);
     }),
   );
 
@@ -609,6 +725,72 @@ export function companiesRouter(): Router {
             }
           }
 
+          if (input.licenses !== undefined) {
+            const existingLicenses = await tx.companyLicense.findMany({
+              where: { companyId: company.id, deletedAt: null },
+            });
+            const existingLicById = new Map(existingLicenses.map((l) => [l.id, l]));
+            const keptLicIds = new Set<string>();
+            for (const lic of input.licenses) {
+              if (!lic.id) continue;
+              if (!existingLicById.has(lic.id)) {
+                throw notFound("One of the licenses was not found for this company.");
+              }
+              keptLicIds.add(lic.id);
+            }
+            const removedLicenses = existingLicenses.filter((l) => !keptLicIds.has(l.id));
+            const now = new Date();
+            for (const lic of removedLicenses) {
+              await tx.companyLicense.update({ where: { id: lic.id }, data: { deletedAt: now } });
+              await writeAudit(tx, {
+                companyId: company.id,
+                actor: auditActor(actor),
+                action: "license_deleted",
+                entityType: "company_license",
+                entityId: lic.id,
+                entityLabel: lic.name,
+                summary: `Removed license ${lic.name}`,
+              });
+            }
+            for (const lic of input.licenses) {
+              const payload = {
+                name: lic.name.trim(),
+                vendor: lic.vendor?.trim() || null,
+                seats: lic.seats ?? null,
+                startDate: parseDateOnly(lic.startDate),
+                endDate: parseDateOnly(lic.endDate),
+                notes: lic.notes?.trim() || null,
+              };
+              if (lic.id) {
+                const saved = await tx.companyLicense.update({ where: { id: lic.id }, data: payload });
+                await writeAudit(tx, {
+                  companyId: company.id,
+                  actor: auditActor(actor),
+                  action: "license_updated",
+                  entityType: "company_license",
+                  entityId: saved.id,
+                  entityLabel: saved.name,
+                  summary: `Updated license ${saved.name}`,
+                  details: { startDate: lic.startDate ?? null, endDate: lic.endDate ?? null },
+                });
+              } else {
+                const saved = await tx.companyLicense.create({
+                  data: { companyId: company.id, ...payload },
+                });
+                await writeAudit(tx, {
+                  companyId: company.id,
+                  actor: auditActor(actor),
+                  action: "license_created",
+                  entityType: "company_license",
+                  entityId: saved.id,
+                  entityLabel: saved.name,
+                  summary: `Added license ${saved.name}`,
+                  details: { startDate: lic.startDate ?? null, endDate: lic.endDate ?? null },
+                });
+              }
+            }
+          }
+
           const nextCounts = await companyCounts(tx, company.id);
           await writeAudit(tx, {
             companyId: company.id,
@@ -702,6 +884,10 @@ export function companiesRouter(): Router {
           });
         }
         await tx.location.updateMany({
+          where: { companyId: company.id, deletedAt: null },
+          data: { deletedAt: now },
+        });
+        await tx.companyLicense.updateMany({
           where: { companyId: company.id, deletedAt: null },
           data: { deletedAt: now },
         });
@@ -1355,6 +1541,150 @@ export function companiesRouter(): Router {
       });
       invalidateCompanyActorCache(updated.companyId);
       res.json(updated.role);
+    }),
+  );
+
+  /* ---------------- Company licenses ---------------- */
+
+  router.get(
+    "/companies/:companyId/licenses",
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const rawQ = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 120) : "";
+      const items = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const search = rawQ
+          ? multiTokenWhere<Prisma.CompanyLicenseWhereInput>(rawQ, (token) => [
+              { name: { contains: token, mode: "insensitive" } },
+              { vendor: { contains: token, mode: "insensitive" } },
+              { notes: { contains: token, mode: "insensitive" } },
+            ])
+          : null;
+        const rows = await tx.companyLicense.findMany({
+          where: {
+            companyId: company.id,
+            deletedAt: null,
+            ...(search ? search : {}),
+          },
+          orderBy: [{ endDate: "asc" }, { name: "asc" }],
+        });
+        return rows.map((row) => serializeCompanyLicense(row, company.warrantyWarnDays));
+      });
+      res.json({ items });
+    }),
+  );
+
+  router.post(
+    "/companies/:companyId/licenses",
+    requirePlatform,
+    requirePermission("companies_manage", "settings_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const input = body(companyLicenseSchema, req);
+      const created = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const lic = await tx.companyLicense.create({
+          data: {
+            companyId: company.id,
+            name: input.name.trim(),
+            vendor: input.vendor?.trim() || null,
+            seats: input.seats ?? null,
+            startDate: parseDateOnly(input.startDate),
+            endDate: parseDateOnly(input.endDate),
+            notes: input.notes?.trim() || null,
+          },
+        });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "license_created",
+          entityType: "company_license",
+          entityId: lic.id,
+          entityLabel: lic.name,
+          summary: `Added license ${lic.name}`,
+          details: { startDate: input.startDate ?? null, endDate: input.endDate ?? null },
+        });
+        return serializeCompanyLicense(lic, company.warrantyWarnDays);
+      });
+      res.status(201).json(created);
+    }),
+  );
+
+  router.patch(
+    "/companies/:companyId/licenses/:licenseId",
+    requirePlatform,
+    requirePermission("companies_manage", "settings_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const licenseId = uuidParam(req.params.licenseId, "License");
+      const input = body(companyLicenseUpdateSchema, req);
+      const updated = await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const existing = await tx.companyLicense.findFirst({
+          where: { id: licenseId, companyId: company.id, deletedAt: null },
+        });
+        if (!existing) throw notFound("License not found.");
+        const nextStart = input.startDate !== undefined ? parseDateOnly(input.startDate) : existing.startDate;
+        const nextEnd = input.endDate !== undefined ? parseDateOnly(input.endDate) : existing.endDate;
+        if (nextStart && nextEnd && nextEnd.getTime() < nextStart.getTime()) {
+          throw badRequest("License end date cannot be before start date.", "VALIDATION_ERROR", { field: "endDate" });
+        }
+        const saved = await tx.companyLicense.update({
+          where: { id: existing.id },
+          data: {
+            ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+            ...(input.vendor !== undefined ? { vendor: input.vendor?.trim() || null } : {}),
+            ...(input.seats !== undefined ? { seats: input.seats ?? null } : {}),
+            ...(input.startDate !== undefined ? { startDate: nextStart } : {}),
+            ...(input.endDate !== undefined ? { endDate: nextEnd } : {}),
+            ...(input.notes !== undefined ? { notes: input.notes?.trim() || null } : {}),
+          },
+        });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "license_updated",
+          entityType: "company_license",
+          entityId: saved.id,
+          entityLabel: saved.name,
+          summary: `Updated license ${saved.name}`,
+          details: input,
+        });
+        return serializeCompanyLicense(saved, company.warrantyWarnDays);
+      });
+      res.json(updated);
+    }),
+  );
+
+  router.delete(
+    "/companies/:companyId/licenses/:licenseId",
+    requirePlatform,
+    requirePermission("companies_manage", "settings_manage"),
+    ah(async (req, res) => {
+      const actor = req.actor!;
+      const companyId = uuidParam(req.params.companyId, "Company");
+      const licenseId = uuidParam(req.params.licenseId, "License");
+      await withScopedDb(actor, async (tx) => {
+        const company = await authorizeCompany(tx, actor, companyId);
+        const existing = await tx.companyLicense.findFirst({
+          where: { id: licenseId, companyId: company.id, deletedAt: null },
+        });
+        if (!existing) throw notFound("License not found.");
+        await tx.companyLicense.update({ where: { id: existing.id }, data: { deletedAt: new Date() } });
+        await writeAudit(tx, {
+          companyId: company.id,
+          actor: auditActor(actor),
+          action: "license_deleted",
+          entityType: "company_license",
+          entityId: existing.id,
+          entityLabel: existing.name,
+          summary: `Removed license ${existing.name}`,
+        });
+      });
+      res.status(204).send();
     }),
   );
 
