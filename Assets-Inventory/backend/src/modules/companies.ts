@@ -54,6 +54,7 @@ import {
   serializeCategory,
   serializeCompany,
   serializeCompanyLicense,
+  serializeLocation,
   serializeRole,
 } from "../lib/serializers.ts";
 import { attachmentHeaders } from "../lib/tabular.ts";
@@ -415,6 +416,7 @@ export function companiesRouter(): Router {
     ah(async (req, res) => {
       const actor = req.actor!;
       const companyId = uuidParam(req.params.companyId, "Company");
+      const includeDetails = String(req.query.include || "") === "details";
       if (actor.isPlatform) {
         if (!actor.isSuperAdmin && !actor.permissions.has("companies_manage")) {
           throw forbidden("You do not have permission to do this.", "FORBIDDEN");
@@ -434,6 +436,18 @@ export function companiesRouter(): Router {
               },
             },
             features: { select: { featureKey: true, enabled: true } },
+            ...(includeDetails
+              ? {
+                  locations: {
+                    where: { deletedAt: null },
+                    orderBy: { code: "asc" as const },
+                  },
+                  licenses: {
+                    where: { deletedAt: null },
+                    orderBy: [{ endDate: "asc" as const }, { name: "asc" as const }],
+                  },
+                }
+              : {}),
           },
         });
         const counts = {
@@ -445,6 +459,12 @@ export function companiesRouter(): Router {
         return {
           ...companyPayload(detail, counts),
           features: detail.features.map((f) => ({ key: f.featureKey, enabled: f.enabled })),
+          ...(includeDetails
+            ? {
+                locations: (detail.locations ?? []).map(serializeLocation),
+                licenses: (detail.licenses ?? []).map((l) => serializeCompanyLicense(l, detail.warrantyWarnDays)),
+              }
+            : {}),
         };
       });
       res.json(result);
@@ -1528,10 +1548,22 @@ export function companiesRouter(): Router {
     ah(async (req, res) => {
       const actor = req.actor!;
       const companyId = uuidParam(req.params.companyId, "Company");
+      const rawQ = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 120) : "";
       const items = await withScopedDb(actor, async (tx) => {
         const company = await authorizeCompany(tx, actor, companyId);
+        const search = rawQ
+          ? multiTokenWhere<Prisma.CompanyLicenseWhereInput>(rawQ, (token) => [
+              { name: { contains: token, mode: "insensitive" } },
+              { vendor: { contains: token, mode: "insensitive" } },
+              { notes: { contains: token, mode: "insensitive" } },
+            ])
+          : null;
         const rows = await tx.companyLicense.findMany({
-          where: { companyId: company.id, deletedAt: null },
+          where: {
+            companyId: company.id,
+            deletedAt: null,
+            ...(search ? search : {}),
+          },
           orderBy: [{ endDate: "asc" }, { name: "asc" }],
         });
         return rows.map((row) => serializeCompanyLicense(row, company.warrantyWarnDays));

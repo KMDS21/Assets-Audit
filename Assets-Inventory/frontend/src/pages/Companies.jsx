@@ -560,15 +560,11 @@ function CompanyDetailModal({ company, canManage, onClose, onOpenWorkspace, onEd
   const details = useApi(
     async (signal) => {
       if (!company?.id) return null;
-      const [profile, locRes, licRes] = await Promise.all([
-        api(`/companies/${company.id}`, { signal }),
-        api(`/companies/${company.id}/locations`, { signal }).catch(() => ({ items: [] })),
-        api(`/companies/${company.id}/licenses`, { signal }).catch(() => ({ items: [] })),
-      ]);
+      const profile = await api(`/companies/${company.id}?include=details`, { signal });
       return {
         profile,
-        locations: locRes.items || [],
-        licenses: licRes.items || [],
+        locations: profile.locations || [],
+        licenses: profile.licenses || [],
       };
     },
     [company?.id],

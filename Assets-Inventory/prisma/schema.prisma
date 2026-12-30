@@ -250,6 +250,7 @@ model Location {
   movementsTo   AssetMovement[] @relation("MovementToLocation")
 
   @@index([companyId])
+  @@index([companyId, deletedAt, code])
   @@index([deletedAt])
   @@map("locations")
 }
@@ -395,6 +396,7 @@ model Asset {
   @@index([companyId, locationId, deletedAt, assetNumber])
   @@index([companyId, typeId])
   @@index([companyId, holderId])
+  @@index([companyId, holderId, deletedAt, assetNumber])
   @@index([companyId, hasWarranty, warrantyEnd])
   @@map("assets")
 }
@@ -446,6 +448,10 @@ model AssetMovement {
   @@index([assetId, occurredAt])
   @@index([companyId, occurredAt(sort: Desc), createdAt(sort: Desc)])
   @@index([companyId, type, occurredAt(sort: Desc)])
+  @@index([companyId, fromHolderId, occurredAt(sort: Desc)])
+  @@index([companyId, toHolderId, occurredAt(sort: Desc)])
+  @@index([companyId, fromLocationId, occurredAt(sort: Desc)])
+  @@index([companyId, toLocationId, occurredAt(sort: Desc)])
   @@map("asset_movements")
 }
 

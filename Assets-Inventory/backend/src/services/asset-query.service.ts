@@ -45,20 +45,29 @@ export function buildAssetWhere(
 
   if (filters.categoryId) and.push({ type: { categoryId: filters.categoryId } });
   if (filters.typeId) and.push({ typeId: filters.typeId });
-  if (filters.holderId) and.push({ holderId: filters.holderId });
   if (filters.status) and.push({ status: filters.status });
-  if (filters.assignment === "assigned") and.push({ holderId: { not: null } });
-  else if (filters.assignment === "unassigned") and.push({ holderId: null });
+  if (filters.holderId) {
+    if (filters.assignment === "unassigned") {
+      return { AND: [{ id: { in: [] } }] };
+    }
+    and.push({ holderId: filters.holderId });
+  } else if (filters.assignment === "assigned") {
+    and.push({ holderId: { not: null } });
+  } else if (filters.assignment === "unassigned") {
+    and.push({ holderId: null });
+  }
   if (filters.condition) and.push({ condition: filters.condition });
 
   if (filters.q) {
+    // Skip the relational holder.name join when already filtered to a specific holder or unassigned assets.
+    const includeHolderSearch = !filters.holderId && filters.assignment !== "unassigned";
     const search = multiTokenWhere<Prisma.AssetWhereInput>(filters.q, (token) => [
       { assetNumber: { contains: token, mode: "insensitive" } },
       { name: { contains: token, mode: "insensitive" } },
       { brand: { contains: token, mode: "insensitive" } },
       { model: { contains: token, mode: "insensitive" } },
       { serialNumber: { contains: token, mode: "insensitive" } },
-      { holder: { name: { contains: token, mode: "insensitive" } } },
+      ...(includeHolderSearch ? [{ holder: { name: { contains: token, mode: "insensitive" as const } } }] : []),
     ]);
     if (search) and.push(search);
   }

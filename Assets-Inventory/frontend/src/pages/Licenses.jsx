@@ -1,9 +1,9 @@
 /* Company licenses: track software/service license validity windows (no keys stored). */
 import { useEffect, useState } from "react";
-import { api } from "../api.js";
+import { api, qs } from "../api.js";
 import { useApp } from "../context.jsx";
 import { Icon, Kpi, Modal, PageHead, Pill, fmtDate } from "../ui.jsx";
-import { EmptyPanel, ErrorPanel, LoadingPanel, useApi } from "../backend-ui.jsx";
+import { EmptyPanel, ErrorPanel, LoadingPanel, SearchClear, useApi, useDebouncedValue } from "../backend-ui.jsx";
 
 const STATUS_BADGE = {
   active: { tone: "green", label: "Active" },
@@ -128,10 +128,15 @@ export default function Licenses() {
   const companyId = activeCompany?.id || "";
   const canEdit = isPlatform && can("companies_manage", "settings_manage");
   const [modal, setModal] = useState(null); // null | { license }
+  const [q, setQ] = useState("");
+  const debouncedQ = useDebouncedValue(q, 300);
 
   const list = useApi(
-    (signal) => (companyId ? api(`/companies/${companyId}/licenses`, { signal }) : Promise.resolve({ items: [] })),
-    [companyId],
+    (signal) =>
+      companyId
+        ? api(`/companies/${companyId}/licenses${qs({ q: debouncedQ })}`, { signal })
+        : Promise.resolve({ items: [] }),
+    [companyId, debouncedQ],
   );
 
   if (!companyId) {
@@ -190,6 +195,13 @@ export default function Licenses() {
           <div>
             <h3>Company licenses</h3>
             <p>{items.length} license{items.length === 1 ? "" : "s"} · sorted by end date</p>
+          </div>
+          <div className="toolbar-inline">
+            <label className={`search-input ${q ? "has-clear" : ""}`}>
+              <span><Icon name="search" size={15} /></span>
+              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search license or vendor" aria-label="Search licenses" />
+              <SearchClear value={q} onClear={() => setQ("")} />
+            </label>
           </div>
         </div>
         {list.loading && !list.data ? (
