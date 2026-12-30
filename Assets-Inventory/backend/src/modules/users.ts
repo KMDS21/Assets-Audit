@@ -20,6 +20,7 @@ import { serializeUser } from "../lib/serializers.ts";
 import { attachmentHeaders } from "../lib/tabular.ts";
 import { generatePeoplePdf } from "../lib/pdf.ts";
 import { requireAuth, requirePermission, requirePlatform } from "../middleware/auth.ts";
+import { revokeUserScannerDevices } from "./scanner.ts";
 
 const COMPANY_ROLES = ["COMPANY_MANAGER", "COMPANY_AUDITOR"] as const;
 type CompanyRoleKey = (typeof COMPANY_ROLES)[number];
@@ -327,6 +328,12 @@ export function usersRouter(): Router {
           where: { userId: user.id, revokedAt: null },
           data: { revokedAt: new Date() },
         });
+        await revokeUserScannerDevices(
+          tx,
+          user.id,
+          actor.userId,
+          willBeActive === false ? "Account deactivated" : "Password changed",
+        );
       }
       await writeAudit(tx, {
         companyId,
@@ -398,6 +405,7 @@ export function usersRouter(): Router {
         where: { userId: user.id, revokedAt: null },
         data: { revokedAt: now },
       });
+      await revokeUserScannerDevices(tx, user.id, actor.userId, "Account deleted");
       await writeAudit(tx, {
         companyId,
         actor: actorAudit(actor),
@@ -446,6 +454,7 @@ export function usersRouter(): Router {
           where: { userId: user.id, revokedAt: null },
           data: { revokedAt: new Date() },
         });
+        await revokeUserScannerDevices(tx, user.id, actor.userId, "Password reset");
         await writeAudit(tx, {
           companyId,
           actor: actorAudit(actor),

@@ -27,6 +27,7 @@ export function workspaceNav(session, company) {
   }
   items.push({ key: "reports", label: "Reports", icon: "reports", show: session.can("reports_view") && feature("reports") });
   items.push({ key: "activity", label: isAuditor(session) ? "Activity" : "Activity", icon: "audit", show: session.can("audit_view") && feature("audit") });
+  items.push({ key: "scanner-devices", label: "Scanner phones", icon: "tag", show: session.can("scan_use", "assets_view") });
   return items.filter((i) => i.show);
 }
 
@@ -44,6 +45,9 @@ export function getNav(session, activeCompany) {
           { key: "platform-activity", label: "Activity", icon: "audit", show: typeof session.hasFeature !== "function" || session.hasFeature("audit") },
         );
       }
+    }
+    if (!activeCompany) {
+      items.push({ key: "scanner-devices", label: "Scanner phones", icon: "tag", show: session.can("scan_use", "assets_view") });
     }
     if (activeCompany) items.push(...workspaceNav(session, activeCompany));
     return items.filter((i) => i.show);

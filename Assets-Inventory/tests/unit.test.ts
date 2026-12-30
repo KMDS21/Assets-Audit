@@ -2,8 +2,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  QR_ID_LENGTH,
   ROLE_TEMPLATES,
   canCreateRole,
+  extractQrPublicId,
+  isValidV2QrId,
   matchPatternNumber,
   nextNumbers,
   parsePattern,
@@ -11,7 +14,9 @@ import {
   resolveSeriesKey,
   sanitizeCompanyPermissions,
   validatePattern,
+  validateQrPublicId,
 } from "../packages/shared/src/index.ts";
+import { randomPublicId } from "../backend/src/lib/password.ts";
 import { assertWarrantyDates, deriveWarrantyState, warrantyDaysLeft } from "../backend/src/lib/warranty.ts";
 import {
   formatCustomFieldValue,
@@ -133,6 +138,7 @@ test("permissions: defaults and sanitising", () => {
     "export",
     "movements_view_all",
     "reports_view",
+    "scan_use",
   ]);
   const manager = sanitizeCompanyPermissions("COMPANY_MANAGER", [
     "assets_view",
@@ -221,4 +227,30 @@ test("custom fields: validation, archived values and reserved labels", () => {
   assert.equal(generateFieldKey("Operating system", keys), "operating_system_2");
   assert.equal(formatCustomFieldValue({ fieldType: "BOOLEAN" }, true), "Yes");
   assert.equal(formatCustomFieldValue({ fieldType: "BOOLEAN" }, "no"), "No");
+});
+
+test("qr: 17-char check-digit IDs, URL extraction and phishing rejection", () => {
+  const id = randomPublicId();
+  assert.equal(id.length, QR_ID_LENGTH);
+  assert.equal(isValidV2QrId(id), true);
+  assert.equal(validateQrPublicId(id).format, "v2");
+
+  // Flipping one character must fail the check character.
+  const corrupted = (id[0] === "2" ? "3" : "2") + id.slice(1);
+  assert.equal(isValidV2QrId(corrupted), false);
+  assert.equal(validateQrPublicId(corrupted).valid, false);
+
+  // Extracting from a /q/<id> URL works for both v2 and legacy 24-char hex IDs.
+  const fromUrl = extractQrPublicId(`https://app.example.com/q/${id}`);
+  assert.equal(fromUrl.valid, true);
+  assert.equal(fromUrl.publicId, id);
+
+  const legacy = "a1b2c3d4e5f6a1b2c3d4e5f6";
+  const fromLegacyUrl = extractQrPublicId(`https://app.example.com/q/${legacy}`);
+  assert.equal(fromLegacyUrl.valid, true);
+  assert.equal(fromLegacyUrl.format, "legacy");
+
+  // Arbitrary external URLs (phishing) must be rejected.
+  assert.equal(extractQrPublicId("https://evil.example.com/login").valid, false);
+  assert.equal(extractQrPublicId("javascript:alert(1)").valid, false);
 });

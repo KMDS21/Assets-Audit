@@ -417,3 +417,45 @@ export const importRowSchema = z.object({
   ),
   notes: optionalText(1000),
 });
+
+export const scannerPairingCodeCreateSchema = z.object({
+  password: z.string().min(1, "Enter your current password to create a pairing code.").max(200),
+});
+
+export const scannerPairSchema = z.object({
+  username: z.string().trim().min(1, "Username or email is required.").max(200),
+  password: z.string().min(1, "Password is required.").max(200),
+  code: z
+    .string()
+    .trim()
+    .transform((v) => v.replace(/\s+/g, ""))
+    .refine((v) => /^\d{8}$/.test(v), "Enter the 8-digit pairing code."),
+  deviceName: requiredText("Phone name", 80),
+  publicKey: z.string().trim().min(40, "Device key is required.").max(2000),
+});
+
+export const scannerChallengeSchema = z.object({
+  deviceId: uuidSchema,
+});
+
+export const scannerLoginSchema = z.object({
+  username: z.string().trim().min(1, "Username or email is required.").max(200),
+  password: z.string().min(1, "Password is required.").max(200),
+  deviceId: uuidSchema,
+  challenge: z.string().trim().min(16).max(200),
+  signature: z.string().trim().min(20).max(1000),
+});
+
+export const scannerRefreshSchema = z.object({
+  deviceId: uuidSchema,
+  challenge: z.string().trim().min(16).max(200),
+  signature: z.string().trim().min(20).max(1000),
+});
+
+export const scannerResolveSchema = z.object({
+  code: z.string().trim().min(1, "Scan or enter a QR code.").max(512),
+});
+
+export const scannerRevokeSchema = z.object({
+  reason: optionalText(200),
+});

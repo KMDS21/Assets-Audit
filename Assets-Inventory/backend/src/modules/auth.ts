@@ -14,6 +14,7 @@ import { serializeCompany } from "../lib/serializers.ts";
 import { signAccessToken, verifyAccessToken } from "../lib/tokens.ts";
 import { loginLimiter, refreshLimiter } from "../middleware/rateLimit.ts";
 import { requireAuth } from "../middleware/auth.ts";
+import { revokeUserScannerDevices } from "./scanner.ts";
 
 const failures = new Map<string, { count: number; first: number; lockedUntil: number }>();
 
@@ -344,6 +345,7 @@ export function authRouter(): Router {
           where: { userId: actor.userId, revokedAt: null },
           data: { revokedAt: new Date() },
         });
+        await revokeUserScannerDevices(tx, actor.userId, actor.userId, "Password changed");
         const rec = await issueRefreshRecord(tx, actor.userId, familyId, config, req);
         await writeAudit(tx, {
           companyId: actor.companyId,
