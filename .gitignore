@@ -38,3 +38,6 @@ coverage/
 # Local notes and planning docs
 *.md
 COMMIT-LOG.md
+
+# Local dummy seed scripts
+Assets-Inventory/scripts/seed-dummy-data.ts

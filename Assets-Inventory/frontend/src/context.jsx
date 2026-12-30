@@ -45,8 +45,7 @@ export function useApp() {
   return ctx;
 }
 
-const WORKSPACE_KEYS = new Set(["assets", "movements", "licenses", "holders", "people", "setup", "import", "reports", "activity"]);
-const WORKSPACE_KEYS = new Set(["assets", "movements", "holders", "people", "setup", "import", "reports", "activity", "scanner-devices"]);
+const WORKSPACE_KEYS = new Set(["assets", "movements", "licenses", "holders", "people", "setup", "import", "reports", "activity", "scanner-devices"]);
 
 function normalizeSession(me) {
   const p = me || {};

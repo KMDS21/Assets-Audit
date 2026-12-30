@@ -542,6 +542,8 @@ model CompanyLicense {
   @@index([companyId])
   @@index([companyId, deletedAt, endDate])
   @@map("company_licenses")
+}
+
 model ScannerDevice {
   id              String              @id @default(uuid()) @db.Uuid
   userId          String              @db.Uuid

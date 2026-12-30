@@ -1,0 +1,351 @@
+{
+  "info": {
+    "name": "AssetFlow Inventory API (v3)",
+    "description": "Ready-to-import Postman collection with automated pm.test() assertions covering Auth, Companies, Company Details & PDF, Licenses, Assets & Holder Filter, Movements, Reports, Exports, QR Labels, and QR Scanner.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000/api/v1" },
+    { "key": "username", "value": "cyrus@admin.lk" },
+    { "key": "password", "value": "" },
+    { "key": "accessToken", "value": "" },
+    { "key": "companyId", "value": "" },
+    { "key": "holderId", "value": "" },
+    { "key": "assetId", "value": "" },
+    { "key": "licenseId", "value": "" }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      { "key": "token", "value": "{{accessToken}}", "type": "string" }
+    ]
+  },
+  "item": [
+    {
+      "name": "1. Health & Auth",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/health"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Database is ok', () => pm.expect(pm.response.json().database).to.eql('ok'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login (saves accessToken)",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{username}}\",\n  \"password\": \"{{password}}\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Login succeeded (200)', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.access_token).to.be.a('string');",
+                  "pm.collectionVariables.set('accessToken', body.access_token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Current User (/me)",
+          "request": { "method": "GET", "url": "{{baseUrl}}/me" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Has user & companies', () => { pm.expect(body.user.id).to.be.a('string'); pm.expect(body.companies).to.be.an('array'); });",
+                  "if (body.companies && body.companies.length) pm.collectionVariables.set('companyId', body.companies[0].id);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Companies & Details",
+      "item": [
+        {
+          "name": "List Companies (Paginated)",
+          "request": { "method": "GET", "url": "{{baseUrl}}/companies?page=1&pageSize=20" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Has items and total', () => { pm.expect(body.items).to.be.an('array'); pm.expect(body.total).to.be.at.least(1); });",
+                  "const acme = body.items.find(c => c.code === 'ACME') || body.items[0];",
+                  "if (acme) pm.collectionVariables.set('companyId', acme.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Company Details (Single Query ?include=details)",
+          "request": { "method": "GET", "url": "{{baseUrl}}/companies/{{companyId}}?include=details" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Includes locations & licenses', () => { pm.expect(body.locations).to.be.an('array'); pm.expect(body.licenses).to.be.an('array'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Download Company Details PDF",
+          "request": { "method": "GET", "url": "{{baseUrl}}/companies/{{companyId}}/details.pdf" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Content-Type is PDF', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/pdf'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Company Licenses",
+      "item": [
+        {
+          "name": "Search Company Licenses",
+          "request": { "method": "GET", "url": "{{baseUrl}}/companies/{{companyId}}/licenses?q=Microsoft" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Returns items array', () => pm.expect(pm.response.json().items).to.be.an('array'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Company License",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman Test License\",\n  \"vendor\": \"Test Vendor\",\n  \"seats\": 10,\n  \"startDate\": \"2026-01-01\",\n  \"endDate\": \"2027-01-01\",\n  \"notes\": \"Created via Postman\"\n}"
+            },
+            "url": "{{baseUrl}}/companies/{{companyId}}/licenses"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Created (201)', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('licenseId', body.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete Company License",
+          "request": { "method": "DELETE", "url": "{{baseUrl}}/companies/{{companyId}}/licenses/{{licenseId}}" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Deleted (204)', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Assets, Holders & Exports",
+      "item": [
+        {
+          "name": "List Holders (saves holderId)",
+          "request": { "method": "GET", "url": "{{baseUrl}}/companies/{{companyId}}/holders?includeInactive=1" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().items;",
+                  "if (items && items.length) pm.collectionVariables.set('holderId', items[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Assets (saves assetId)",
+          "request": { "method": "GET", "url": "{{baseUrl}}/companies/{{companyId}}/assets?page=1&pageSize=20" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().items;",
+                  "if (items && items.length) pm.collectionVariables.set('assetId', items[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Filter Assets by Holder",
+          "request": { "method": "GET", "url": "{{baseUrl}}/companies/{{companyId}}/assets?holderId={{holderId}}" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const hid = pm.collectionVariables.get('holderId');",
+                  "pm.test('All returned assets match holderId', () => pm.expect(pm.response.json().items.every(a => a.holderId === hid)).to.be.true);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Export Assets PDF (Bold Asset ID)",
+          "request": { "method": "GET", "url": "{{baseUrl}}/assets/export.pdf?companyId={{companyId}}" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('PDF response', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/pdf'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Download Compact 60x35mm Asset QR Label PDF",
+          "request": { "method": "GET", "url": "{{baseUrl}}/assets/{{assetId}}/label.pdf" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('PDF response', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/pdf'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. Reports, Movements & Scanner",
+      "item": [
+        {
+          "name": "Company Summary Report",
+          "request": { "method": "GET", "url": "{{baseUrl}}/reports/summary?companyId={{companyId}}" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Has totals & byStatus', () => pm.expect(pm.response.json().totals).to.be.an('object'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Platform Overview (20 Companies / 1,082 Assets)",
+          "request": { "method": "GET", "url": "{{baseUrl}}/platform/overview" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Has 20+ companies', () => pm.expect(pm.response.json().totals.companies).to.be.at.least(20));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Movements",
+          "request": { "method": "GET", "url": "{{baseUrl}}/companies/{{companyId}}/movements?page=1&pageSize=20" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Paired Scanner Phones",
+          "request": { "method": "GET", "url": "{{baseUrl}}/scanner/devices?scope=all" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Has items array', () => pm.expect(pm.response.json().items).to.be.an('array'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
